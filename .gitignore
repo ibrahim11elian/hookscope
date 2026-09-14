@@ -1,0 +1,41 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+apps/web/dist/
+apps/api/generated/
+
+# Test / coverage output
+coverage/
+.vitest/
+*.lcov
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Benchmark artefacts
+bench/results/
+
+# Kiro workspace files (specs, steering) — intentionally not published
+.kiro/
+
+# Source material for this portfolio build — not part of the product
+portfolio-project-ideas.md
