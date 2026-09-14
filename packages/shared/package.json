@@ -14,6 +14,10 @@
     "./signatures": {
       "types": "./dist/signatures/index.d.ts",
       "import": "./dist/signatures/index.js"
+    },
+    "./net": {
+      "types": "./dist/net/index.d.ts",
+      "import": "./dist/net/index.js"
     }
   },
   "files": [
