@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./signatures": {
+      "types": "./dist/signatures/index.d.ts",
+      "import": "./dist/signatures/index.js"
     }
   },
   "files": [
