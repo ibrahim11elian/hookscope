@@ -1,0 +1,18 @@
+import type { Logger } from 'pino';
+
+/**
+ * Per-request state attached by middleware. Declared here so handlers can read `req.id` and
+ * `req.log` with types rather than casting.
+ */
+declare global {
+  namespace Express {
+    interface Request {
+      /** Correlation id: propagated from `x-request-id` when present, otherwise generated. */
+      id: string;
+      /** Logger bound to this request's correlation id. */
+      log: Logger;
+      /** High-resolution start time, used to report handling duration. */
+      startedAt: bigint;
+    }
+  }
+}
