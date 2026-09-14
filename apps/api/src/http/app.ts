@@ -14,6 +14,7 @@ import { requestContext } from './middleware/requestContext.js';
 import { createHealthRouter } from './routes/health.js';
 import { createIngestRouter } from './routes/ingest.js';
 import { createApiRouter } from './routes/index.js';
+import type { SseRegistry } from './sse.js';
 
 export interface AppDependencies {
   readonly config: Config;
@@ -24,6 +25,11 @@ export interface AppDependencies {
    * lifetime alongside the LISTEN bridge that feeds it.
    */
   readonly hub: EventHub;
+  /**
+   * Open SSE streams. Owned by the composition root because shutdown has to close them: a graceful
+   * stop would otherwise wait on connections that by design never end.
+   */
+  readonly streams: SseRegistry;
   readonly version?: string;
 }
 
@@ -96,7 +102,16 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use(createHealthRouter({ prisma, version: deps.version ?? '0.1.0' }));
 
-  app.use(API_BASE_PATH, createApiRouter({ config, prisma, inboxService, hub: deps.hub }));
+  app.use(
+    API_BASE_PATH,
+    createApiRouter({
+      config,
+      prisma,
+      inboxService,
+      hub: deps.hub,
+      streams: deps.streams,
+    }),
+  );
 
   app.use(notFoundHandler());
   app.use(errorHandler());

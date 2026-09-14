@@ -3,6 +3,7 @@ import { createPrismaClient } from './db/prisma.js';
 import { EventHub } from './events/hub.js';
 import { NotifyBridge } from './events/notifyBridge.js';
 import { createApp } from './http/app.js';
+import { SseRegistry } from './http/sse.js';
 import { createLogger } from './observability/logger.js';
 import { installProcessHandlers, startServer } from './server.js';
 
@@ -29,6 +30,7 @@ async function main(): Promise<void> {
   const prisma = createPrismaClient(config, logger);
 
   const hub = new EventHub({ logger });
+  const streams = new SseRegistry();
   const bridge = new NotifyBridge({
     databaseUrl: config.DATABASE_URL,
     hub,
@@ -39,17 +41,21 @@ async function main(): Promise<void> {
   // listener that does not exist yet.
   await bridge.start();
 
-  const app = createApp({ config, prisma, logger, hub });
+  const app = createApp({ config, prisma, logger, hub, streams });
 
   const running = await startServer({
     app,
     port: config.PORT,
     logger,
     prisma,
-    // Order matters: stop listening for new events, then drop subscribers, then close the database.
+    // Order matters: stop taking new events, close the long-lived streams so the server can finish
+    // closing, drop subscribers, then close the database.
     onShutdown: [
       async () => {
         await bridge.stop();
+      },
+      () => {
+        streams.closeAll();
       },
       () => {
         hub.close();

@@ -5,14 +5,17 @@ import type { PrismaClient } from '../../db/prisma.js';
 import type { EventHub } from '../../events/hub.js';
 import type { InboxService } from '../../services/inboxService.js';
 import { createRequestQueryService } from '../../services/requestQueryService.js';
+import type { SseRegistry } from '../sse.js';
 import { createInboxRouter } from './inboxes.js';
 import { createRequestRouter } from './requests.js';
+import { createStreamRouter } from './stream.js';
 
 export interface ApiRouterDependencies {
   readonly config: Config;
   readonly prisma: PrismaClient;
   readonly inboxService: InboxService;
   readonly hub: EventHub;
+  readonly streams: SseRegistry;
 }
 
 /**
@@ -28,13 +31,25 @@ export function createApiRouter(deps: ApiRouterDependencies): Router {
 
   router.use(express.json({ limit: '256kb' }));
 
+  const queryService = createRequestQueryService(deps.prisma);
+
   router.use(createInboxRouter({ service: deps.inboxService, config: deps.config }));
 
   router.use(
     createRequestRouter({
       prisma: deps.prisma,
       inboxService: deps.inboxService,
-      queryService: createRequestQueryService(deps.prisma),
+      queryService,
+    }),
+  );
+
+  router.use(
+    createStreamRouter({
+      config: deps.config,
+      hub: deps.hub,
+      inboxService: deps.inboxService,
+      queryService,
+      registry: deps.streams,
     }),
   );
 

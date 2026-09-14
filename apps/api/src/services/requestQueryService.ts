@@ -7,6 +7,7 @@ import {
   type CapturedRequestSummaryDto,
   type ListRequestsResponse,
   type ReplayAttemptDto,
+  type RequestCapturedEvent,
 } from '@hookscope/shared';
 import { Prisma } from '@prisma/client';
 import type { CapturedRequest, ReplayAttempt } from '@prisma/client';
@@ -28,6 +29,16 @@ export interface RequestQueryService {
   list(params: ListRequestsParams): Promise<ListRequestsResponse>;
   /** Returns null when the id does not exist or belongs to a different inbox. */
   detail(requestId: string, inboxId: string): Promise<CapturedRequestDetailDto | null>;
+  /** Highest sequence stored for an inbox, or 0n when it has received nothing. */
+  latestSeq(inboxId: string): Promise<bigint>;
+  /**
+   * Events a resuming stream missed, oldest first so they can be replayed in the order they happened.
+   */
+  backlogAfter(
+    inboxId: string,
+    afterSeq: bigint,
+    limit: number,
+  ): Promise<readonly RequestCapturedEvent[]>;
 }
 
 /**
@@ -256,6 +267,47 @@ export function createRequestQueryService(prisma: PrismaClient): RequestQuerySer
       if (row?.inboxId !== inboxId) return null;
 
       return toDetailDto(row, row.replays);
+    },
+
+    async latestSeq(inboxId) {
+      const newest = await prisma.capturedRequest.findFirst({
+        where: { inboxId },
+        orderBy: { seq: 'desc' },
+        select: { seq: true },
+      });
+
+      return newest?.seq ?? 0n;
+    },
+
+    async backlogAfter(inboxId, afterSeq, limit) {
+      // Ascending, unlike every other listing: a resuming client needs the missed events in the order
+      // they occurred so its own view ends up in the same state as one that never disconnected.
+      const rows = await prisma.capturedRequest.findMany({
+        where: { inboxId, seq: { gt: afterSeq } },
+        orderBy: { seq: 'asc' },
+        take: limit,
+        select: {
+          id: true,
+          seq: true,
+          inboxId: true,
+          method: true,
+          path: true,
+          bodySize: true,
+          contentType: true,
+          receivedAt: true,
+        },
+      });
+
+      return rows.map((row) => ({
+        inboxId: row.inboxId,
+        requestId: row.id,
+        seq: row.seq.toString(),
+        method: row.method as CaptureMethod,
+        path: row.path,
+        bodySize: row.bodySize,
+        contentType: row.contentType,
+        receivedAt: row.receivedAt.toISOString(),
+      }));
     },
   };
 }

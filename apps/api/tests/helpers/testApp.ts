@@ -5,6 +5,7 @@ import { createPrismaClient, type PrismaClient } from '../../src/db/prisma.js';
 import { EventHub } from '../../src/events/hub.js';
 import { NotifyBridge } from '../../src/events/notifyBridge.js';
 import { createApp } from '../../src/http/app.js';
+import { SseRegistry } from '../../src/http/sse.js';
 import { createSilentLogger } from '../../src/observability/logger.js';
 
 export interface TestHarness {
@@ -12,6 +13,7 @@ export interface TestHarness {
   readonly prisma: PrismaClient;
   readonly config: Config;
   readonly hub: EventHub;
+  readonly streams: SseRegistry;
   /** Present only when the harness was created with `withEventBridge: true`. */
   readonly bridge: NotifyBridge | undefined;
   dispose(): Promise<void>;
@@ -43,7 +45,8 @@ export function createTestHarness(
   const logger = createSilentLogger();
   const prisma = createPrismaClient(config, logger);
   const hub = new EventHub({ logger });
-  const app = createApp({ config, prisma, logger, hub, version: 'test' });
+  const streams = new SseRegistry();
+  const app = createApp({ config, prisma, logger, hub, streams, version: 'test' });
 
   const bridge =
     options.withEventBridge === true
@@ -55,9 +58,11 @@ export function createTestHarness(
     prisma,
     config,
     hub,
+    streams,
     bridge,
     async dispose() {
       if (bridge !== undefined) await bridge.stop();
+      streams.closeAll();
       hub.close();
       await prisma.$disconnect();
     },
