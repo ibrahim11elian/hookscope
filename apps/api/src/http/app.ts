@@ -9,6 +9,7 @@ import type { Logger } from '../observability/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
 import { requestContext } from './middleware/requestContext.js';
 import { createHealthRouter } from './routes/health.js';
+import { createApiRouter } from './routes/index.js';
 
 export interface AppDependencies {
   readonly config: Config;
@@ -72,11 +73,7 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use(createHealthRouter({ prisma, version: deps.version ?? '0.1.0' }));
 
-  // JSON parsing is mounted on the API surface only. The capture endpoint must read raw bytes, and a
-  // JSON parser there would consume the stream and destroy the exact payload signatures cover.
-  const api = express.Router();
-  api.use(express.json({ limit: '256kb' }));
-  app.use(API_BASE_PATH, api);
+  app.use(API_BASE_PATH, createApiRouter({ config, prisma }));
 
   app.use(notFoundHandler());
   app.use(errorHandler());

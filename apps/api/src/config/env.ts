@@ -155,6 +155,6 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
 }
 
 /** Absolute capture URL for an inbox, built from the configured public origin. */
-export function captureUrlFor(config: Config, ingestKey: string): string {
+export function captureUrlFor(config: Pick<Config, 'PUBLIC_BASE_URL'>, ingestKey: string): string {
   return `${config.PUBLIC_BASE_URL}/i/${ingestKey}`;
 }

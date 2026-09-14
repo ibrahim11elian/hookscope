@@ -1,3 +1,4 @@
+import type { Inbox } from '@prisma/client';
 import type { Logger } from 'pino';
 
 /**
@@ -13,6 +14,11 @@ declare global {
       log: Logger;
       /** High-resolution start time, used to report handling duration. */
       startedAt: bigint;
+      /**
+       * Set by `requireInbox`. Present only on routes behind capability-token authorisation, so a
+       * handler reading it can rely on the token having been checked.
+       */
+      inbox: Inbox;
     }
   }
 }
