@@ -4,9 +4,11 @@ import type { Config } from '../../config/env.js';
 import type { PrismaClient } from '../../db/prisma.js';
 import type { EventHub } from '../../events/hub.js';
 import type { InboxService } from '../../services/inboxService.js';
+import { createReplayService } from '../../services/replayService.js';
 import { createRequestQueryService } from '../../services/requestQueryService.js';
 import type { SseRegistry } from '../sse.js';
 import { createInboxRouter } from './inboxes.js';
+import { createReplayRouter } from './replays.js';
 import { createRequestRouter } from './requests.js';
 import { createStreamRouter } from './stream.js';
 
@@ -40,6 +42,14 @@ export function createApiRouter(deps: ApiRouterDependencies): Router {
       prisma: deps.prisma,
       inboxService: deps.inboxService,
       queryService,
+    }),
+  );
+
+  router.use(
+    createReplayRouter({
+      prisma: deps.prisma,
+      config: deps.config,
+      service: createReplayService({ prisma: deps.prisma, config: deps.config }),
     }),
   );
 

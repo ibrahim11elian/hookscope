@@ -28,6 +28,53 @@ export interface InboxAuthOptions {
 }
 
 /**
+ * Authorises a route addressed by replay-attempt id, attaching the attempt and its inbox.
+ *
+ * Same status policy as `requireCapturedRequest`: no token is 401, a token that does not open this
+ * attempt is 404.
+ */
+export function requireReplayAttempt(
+  prisma: PrismaClient,
+  options: InboxAuthOptions = {},
+): RequestHandler {
+  const param = options.param ?? 'id';
+
+  return async function requireReplayAttemptMiddleware(
+    req: Request,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    const raw: unknown = req.params[param];
+    const attemptId = typeof raw === 'string' ? raw : '';
+
+    const token = extractBearerToken(req.headers.authorization);
+    if (token === null) {
+      next(AppError.unauthorized());
+      return;
+    }
+
+    const attempt =
+      attemptId.length === 0
+        ? null
+        : await prisma.replayAttempt.findUnique({
+            where: { id: attemptId },
+            include: { request: { include: { inbox: true } } },
+          });
+
+    if (attempt === null || !tokenMatchesHash(token, attempt.request.inbox.tokenHash)) {
+      req.log.warn({ replayAttemptId: attemptId, ip: req.ip }, 'replay attempt access denied');
+      next(AppError.notFound('No such replay attempt.'));
+      return;
+    }
+
+    req.inbox = attempt.request.inbox;
+    req.capturedRequest = attempt.request;
+    req.replayAttempt = attempt;
+    next();
+  };
+}
+
+/**
  * Authorises a route addressed by captured-request id rather than inbox id, and attaches both the
  * request and its inbox.
  *

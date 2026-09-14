@@ -1,4 +1,4 @@
-import type { CapturedRequest, Inbox } from '@prisma/client';
+import type { CapturedRequest, Inbox, ReplayAttempt } from '@prisma/client';
 import type { Logger } from 'pino';
 
 /**
@@ -20,8 +20,10 @@ declare global {
        * checked.
        */
       inbox: Inbox;
-      /** Set by `requireCapturedRequest` on routes addressed by captured-request id. */
+      /** Set by `requireCapturedRequest` and by `requireReplayAttempt`. */
       capturedRequest: CapturedRequest;
+      /** Set by `requireReplayAttempt` on routes addressed by replay-attempt id. */
+      replayAttempt: ReplayAttempt;
     }
   }
 }
