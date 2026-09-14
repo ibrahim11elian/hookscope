@@ -1,0 +1,39 @@
+{
+  "name": "@hookscope/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Hookscope API: webhook capture, inspection, live streaming, and replay.",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "prisma generate && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "postinstall": "prisma generate",
+    "prisma:generate": "prisma generate",
+    "migrate:dev": "prisma migrate dev",
+    "migrate:deploy": "prisma migrate deploy",
+    "migrate:status": "prisma migrate status",
+    "db:reset": "prisma migrate reset --force",
+    "db:studio": "prisma studio",
+    "test": "vitest run",
+    "test:unit": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:watch": "vitest"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@hookscope/shared": "workspace:*",
+    "@prisma/client": "6.19.3",
+    "pg": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.5.1",
+    "@types/pg": "8.23.1",
+    "prisma": "6.19.3",
+    "tsx": "4.23.13",
+    "vitest": "5.0.0"
+  }
+}

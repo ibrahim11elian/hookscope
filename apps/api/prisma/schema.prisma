@@ -1,0 +1,193 @@
+// Hookscope data model.
+//
+// Design notes that matter more than the field list:
+//
+//  * `CapturedRequest.body` is BYTEA holding the provider's exact bytes. Any JSON parse/serialise
+//    round trip would reorder keys and change whitespace, which breaks HMAC verification — the one
+//    thing this product must get right.
+//  * `CapturedRequest.seq` is a BIGSERIAL and the single ordering primitive: keyset pagination, SSE
+//    event ids, `Last-Event-ID` resume, and agent checkpoints all use it. Timestamps are not used
+//    for ordering because two requests captured in the same millisecond tie, and a tied keyset
+//    column silently drops or duplicates rows.
+//  * Deletes cascade from Inbox so retention pruning is a single statement per inbox.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// A capture URL and everything received on it. Disposable by design: created without a signup and
+/// removed once `expiresAt` passes.
+model Inbox {
+  /// Public identifier, safe to show and to put in a URL path.
+  id String @id @db.VarChar(24)
+
+  name String? @db.VarChar(80)
+
+  /// The unguessable segment of the public capture URL. Holding it grants write-only capability:
+  /// it can be used to POST a webhook, never to read, replay, or delete.
+  ingestKey String @unique @db.VarChar(32)
+
+  /// SHA-256 hex of the capability token. The plaintext is returned exactly once at creation and is
+  /// never stored, so it cannot be recovered from a database dump.
+  tokenHash String @db.Char(64)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  /// Most recent capture, used to show activity and to spot dormant inboxes.
+  lastSeenAt DateTime? @db.Timestamptz(3)
+
+  expiresAt DateTime @db.Timestamptz(3)
+
+  /// Denormalised count, maintained in the same transaction as the insert. Avoids a COUNT(*) over a
+  /// growing partition on every capture, which is the hot path.
+  requestCount Int @default(0)
+
+  requests      CapturedRequest[]
+  agentSessions AgentSession[]
+
+  @@index([expiresAt])
+  @@map("inbox")
+}
+
+/// One inbound HTTP request, stored verbatim.
+model CapturedRequest {
+  id String @id @db.VarChar(24)
+
+  /// Monotonic within the inbox; drives ordering, pagination, and stream resume.
+  seq BigInt @default(autoincrement())
+
+  inbox   Inbox  @relation(fields: [inboxId], references: [id], onDelete: Cascade)
+  inboxId String @db.VarChar(24)
+
+  method String @db.VarChar(10)
+
+  /// Path suffix after the ingest key, so `/i/{key}/github/push` stores `/github/push`.
+  path String @db.VarChar(2048)
+
+  /// Normalised query parameters: name -> string or string[].
+  query Json
+
+  /// Lower-cased header names -> string or string[].
+  headers Json
+
+  /// The provider's exact bytes. Null only when the request had no body at all.
+  body Bytes?
+
+  bodySize    Int
+  contentType String? @db.VarChar(255)
+
+  /// Client address, proxy-aware. Sized for an IPv6 literal.
+  sourceIp String @db.VarChar(45)
+
+  receivedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  /// Server-side handling time for the capture itself, in milliseconds.
+  durationMs Int
+
+  replays ReplayAttempt[]
+
+  /// Serves newest-first listing and every keyset page for one inbox.
+  @@index([inboxId, seq(sort: Desc)])
+  /// Serves the method filter without falling back to a sequential scan.
+  @@index([inboxId, method, seq(sort: Desc)])
+  @@map("captured_request")
+}
+
+enum ReplayMode {
+  /// The server dials the target itself, so the target must pass the SSRF guard.
+  DIRECT
+  /// A connected CLI agent performs the delivery, which is the only supported route to a private
+  /// address such as the developer's own localhost.
+  AGENT
+
+  @@map("replay_mode")
+}
+
+enum ReplayStatus {
+  /// Created and waiting for an agent to claim it. DIRECT attempts are never PENDING for long.
+  PENDING
+  SUCCEEDED
+  FAILED
+
+  @@map("replay_status")
+}
+
+enum ReplayFailureKind {
+  TIMEOUT
+  CONNECTION
+  /// Refused by the SSRF guard before any connection was opened.
+  BLOCKED
+  /// The target answered, but with a status the caller should see as a failure.
+  HTTP_ERROR
+  /// The agent reported a local failure.
+  AGENT_ERROR
+
+  @@map("replay_failure_kind")
+}
+
+/// One attempt to re-deliver a captured request, and how it went.
+model ReplayAttempt {
+  id String @id @db.VarChar(24)
+
+  request   CapturedRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  requestId String          @db.VarChar(24)
+
+  mode ReplayMode
+
+  /// Absolute URL for DIRECT, or the agent session's target for AGENT.
+  target String @db.VarChar(2048)
+
+  status ReplayStatus @default(PENDING)
+
+  responseCode Int?
+
+  /// Truncated before storage; a replay target can return megabytes and none of it is needed.
+  responseBody String? @db.VarChar(8192)
+
+  failureKind  ReplayFailureKind?
+  errorMessage String?            @db.VarChar(1024)
+  durationMs   Int?
+
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  completedAt DateTime? @db.Timestamptz(3)
+
+  @@index([requestId, createdAt(sort: Desc)])
+  /// Lets an agent find the work waiting for it without scanning finished attempts.
+  @@index([status, mode])
+  @@map("replay_attempt")
+}
+
+/// A CLI agent currently willing to deliver captured requests to a local target.
+///
+/// Persisted rather than held in process memory so that "is an agent connected?" is answerable from
+/// any API instance, and so an agent-mode replay can be queued by one instance and claimed by the
+/// instance the agent is actually attached to.
+model AgentSession {
+  id String @id @db.VarChar(24)
+
+  inbox   Inbox  @relation(fields: [inboxId], references: [id], onDelete: Cascade)
+  inboxId String @db.VarChar(24)
+
+  /// Where the agent will deliver. The server never dials this itself.
+  target String @db.VarChar(2048)
+
+  label String? @db.VarChar(80)
+
+  /// Methods the agent wants; null means all of them.
+  methods String[] @db.VarChar(10)
+
+  connectedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  /// Refreshed while the stream is open. A session with a stale heartbeat is treated as gone.
+  lastSeenAt DateTime @default(now()) @db.Timestamptz(3)
+
+  disconnectedAt DateTime? @db.Timestamptz(3)
+
+  @@index([inboxId, lastSeenAt(sort: Desc)])
+  @@map("agent_session")
+}

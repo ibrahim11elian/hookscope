@@ -1,0 +1,30 @@
+name: hookscope
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: hookscope-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hookscope
+      POSTGRES_PASSWORD: hookscope
+      POSTGRES_DB: hookscope
+      # Deterministic collation so index ordering does not depend on the host locale.
+      POSTGRES_INITDB_ARGS: '--locale=C --encoding=UTF8'
+    ports:
+      # Not 5432 by default: a natively installed PostgreSQL already owns it, and the resulting
+      # failure is a puzzling authentication error against the wrong server.
+      - '${POSTGRES_PORT:-55432}:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # `pg_isready` alone returns healthy before the database finishes accepting real queries during
+      # first-time initialisation, so the check names the database explicitly.
+      test: ['CMD-SHELL', 'pg_isready -U hookscope -d hookscope']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  postgres-data:

@@ -7,7 +7,6 @@ dist/
 build/
 *.tsbuildinfo
 apps/web/dist/
-apps/api/generated/
 
 # Test / coverage output
 coverage/
