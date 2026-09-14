@@ -115,7 +115,9 @@ function parseJsonVerdict(text: string): { valid: true } | { valid: false; error
  * Validated rather than asserted: the column is `Json`, so its type says nothing about its contents,
  * and a cast would only be a promise the compiler cannot check.
  */
-function toStringMap(value: Prisma.JsonValue): Record<string, string | [string, ...string[]]> {
+export function toStringMap(
+  value: Prisma.JsonValue,
+): Record<string, string | [string, ...string[]]> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
 
   const normalized: Record<string, string | [string, ...string[]]> = {};
