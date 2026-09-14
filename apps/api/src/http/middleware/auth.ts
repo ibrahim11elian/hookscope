@@ -1,6 +1,8 @@
 import { AppError } from '@hookscope/shared';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
+import type { PrismaClient } from '../../db/prisma.js';
+import { tokenMatchesHash } from '../../security/tokens.js';
 import type { InboxService } from '../../services/inboxService.js';
 
 const BEARER_SCHEME = /^Bearer +(?<token>[A-Za-z0-9._~+/-]+=*)$/i;
@@ -23,6 +25,57 @@ export function extractBearerToken(header: string | string[] | undefined): strin
 export interface InboxAuthOptions {
   /** Route parameter holding the inbox id. */
   readonly param?: string;
+}
+
+/**
+ * Authorises a route addressed by captured-request id rather than inbox id, and attaches both the
+ * request and its inbox.
+ *
+ * The status codes are chosen carefully. No token at all is 401, because the caller has presented no
+ * credential. A token that does not open this request — whether because the id does not exist or
+ * because it belongs to a different inbox — is 404, so a valid token cannot be used to probe for
+ * request ids outside its own inbox.
+ */
+export function requireCapturedRequest(
+  prisma: PrismaClient,
+  options: InboxAuthOptions = {},
+): RequestHandler {
+  const param = options.param ?? 'id';
+
+  return async function requireCapturedRequestMiddleware(
+    req: Request,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    const raw: unknown = req.params[param];
+    const requestId = typeof raw === 'string' ? raw : '';
+
+    const token = extractBearerToken(req.headers.authorization);
+    if (token === null) {
+      next(AppError.unauthorized());
+      return;
+    }
+
+    if (requestId.length === 0) {
+      next(AppError.notFound('No such captured request.'));
+      return;
+    }
+
+    const captured = await prisma.capturedRequest.findUnique({
+      where: { id: requestId },
+      include: { inbox: true },
+    });
+
+    if (captured === null || !tokenMatchesHash(token, captured.inbox.tokenHash)) {
+      req.log.warn({ capturedRequestId: requestId, ip: req.ip }, 'captured request access denied');
+      next(AppError.notFound('No such captured request.'));
+      return;
+    }
+
+    req.inbox = captured.inbox;
+    req.capturedRequest = captured;
+    next();
+  };
 }
 
 /**
