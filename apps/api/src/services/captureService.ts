@@ -3,6 +3,8 @@ import type { Inbox } from '@prisma/client';
 
 import type { Config } from '../config/env.js';
 import type { PrismaClient } from '../db/prisma.js';
+import { publishEvent } from '../events/channel.js';
+import { requestCapturedEvent } from '../events/types.js';
 import { generateId } from '../security/tokens.js';
 
 export interface CaptureInput {
@@ -109,6 +111,23 @@ export function createCaptureService(deps: CaptureServiceDependencies): CaptureS
             data: { requestCount: actual },
           });
         }
+
+        // Published inside the transaction on purpose: `pg_notify` is transactional, so the event
+        // fires only if this capture commits and never if it rolls back. No outbox table, no
+        // post-commit hook, and no possibility of announcing a request that was not stored.
+        await publishEvent(
+          tx,
+          requestCapturedEvent({
+            inboxId: input.inbox.id,
+            requestId: created.id,
+            seq: created.seq.toString(),
+            method: input.method,
+            path: input.path,
+            bodySize: input.body?.length ?? 0,
+            contentType: input.contentType,
+            receivedAt: created.receivedAt.toISOString(),
+          }),
+        );
 
         return {
           id: created.id,

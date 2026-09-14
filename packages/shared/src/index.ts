@@ -10,5 +10,6 @@ export * from './constants.js';
 export * from './errors.js';
 export * from './cursor.js';
 export * from './base64url.js';
+export * from './backoff.js';
 export * from './headerPolicy.js';
 export * from './contracts/index.js';

@@ -5,6 +5,7 @@ import helmet from 'helmet';
 
 import type { Config } from '../config/env.js';
 import type { PrismaClient } from '../db/prisma.js';
+import type { EventHub } from '../events/hub.js';
 import type { Logger } from '../observability/logger.js';
 import { createCaptureService } from '../services/captureService.js';
 import { createInboxService } from '../services/inboxService.js';
@@ -18,6 +19,11 @@ export interface AppDependencies {
   readonly config: Config;
   readonly prisma: PrismaClient;
   readonly logger: Logger;
+  /**
+   * Fan-out for live streams. Passed in rather than created here so the composition root owns its
+   * lifetime alongside the LISTEN bridge that feeds it.
+   */
+  readonly hub: EventHub;
   readonly version?: string;
 }
 
@@ -90,7 +96,7 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use(createHealthRouter({ prisma, version: deps.version ?? '0.1.0' }));
 
-  app.use(API_BASE_PATH, createApiRouter({ config, prisma, inboxService }));
+  app.use(API_BASE_PATH, createApiRouter({ config, prisma, inboxService, hub: deps.hub }));
 
   app.use(notFoundHandler());
   app.use(errorHandler());

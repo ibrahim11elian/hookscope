@@ -2,6 +2,7 @@ import express, { Router } from 'express';
 
 import type { Config } from '../../config/env.js';
 import type { PrismaClient } from '../../db/prisma.js';
+import type { EventHub } from '../../events/hub.js';
 import type { InboxService } from '../../services/inboxService.js';
 import { createRequestQueryService } from '../../services/requestQueryService.js';
 import { createInboxRouter } from './inboxes.js';
@@ -11,6 +12,7 @@ export interface ApiRouterDependencies {
   readonly config: Config;
   readonly prisma: PrismaClient;
   readonly inboxService: InboxService;
+  readonly hub: EventHub;
 }
 
 /**
