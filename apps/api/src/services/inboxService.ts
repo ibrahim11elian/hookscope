@@ -24,6 +24,8 @@ export interface InboxServiceDependencies {
 export interface InboxService {
   create(input: CreateInboxRequest): Promise<CreateInboxResponse>;
   findById(id: string): Promise<Inbox | null>;
+  /** Resolves a capture URL's key, treating an expired inbox as absent. */
+  findLiveByIngestKey(ingestKey: string): Promise<Inbox | null>;
   /**
    * Loads an inbox and checks the presented token.
    *
@@ -75,6 +77,15 @@ export function createInboxService(deps: InboxServiceDependencies): InboxService
 
     async findById(id) {
       return prisma.inbox.findUnique({ where: { id } });
+    },
+
+    async findLiveByIngestKey(ingestKey) {
+      const inbox = await prisma.inbox.findUnique({ where: { ingestKey } });
+      if (inbox === null) return null;
+
+      // An inbox past its expiry is gone as far as callers are concerned, even though pruning has not
+      // reached it yet. Accepting captures into it would resurrect data that is due for deletion.
+      return inbox.expiresAt.getTime() > Date.now() ? inbox : null;
     },
 
     async authenticate(id, token) {

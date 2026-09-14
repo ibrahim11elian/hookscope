@@ -1,4 +1,4 @@
-import { API_BASE_PATH, AppError } from '@hookscope/shared';
+import { API_BASE_PATH, AppError, INGEST_BASE_PATH } from '@hookscope/shared';
 import cors, { type CorsOptions } from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
@@ -6,9 +6,12 @@ import helmet from 'helmet';
 import type { Config } from '../config/env.js';
 import type { PrismaClient } from '../db/prisma.js';
 import type { Logger } from '../observability/logger.js';
+import { createCaptureService } from '../services/captureService.js';
+import { createInboxService } from '../services/inboxService.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
 import { requestContext } from './middleware/requestContext.js';
 import { createHealthRouter } from './routes/health.js';
+import { createIngestRouter } from './routes/ingest.js';
 import { createApiRouter } from './routes/index.js';
 
 export interface AppDependencies {
@@ -69,11 +72,25 @@ export function createApp(deps: AppDependencies): Express {
   );
 
   app.use(requestContext(logger));
+
+  // Capture is mounted before CORS on purpose. A webhook provider sends no Origin header and would
+  // pass either way, but a developer testing from a web page does send one, and refusing that request
+  // would break a legitimate use of a URL whose entire job is to accept anything.
+  const inboxService = createInboxService({ prisma, config });
+  app.use(
+    INGEST_BASE_PATH,
+    createIngestRouter({
+      config,
+      inboxService,
+      captureService: createCaptureService({ prisma, config }),
+    }),
+  );
+
   app.use(cors(corsOptions(config)));
 
   app.use(createHealthRouter({ prisma, version: deps.version ?? '0.1.0' }));
 
-  app.use(API_BASE_PATH, createApiRouter({ config, prisma }));
+  app.use(API_BASE_PATH, createApiRouter({ config, prisma, inboxService }));
 
   app.use(notFoundHandler());
   app.use(errorHandler());

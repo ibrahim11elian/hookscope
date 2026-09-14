@@ -2,12 +2,13 @@ import express, { Router } from 'express';
 
 import type { Config } from '../../config/env.js';
 import type { PrismaClient } from '../../db/prisma.js';
-import { createInboxService } from '../../services/inboxService.js';
+import type { InboxService } from '../../services/inboxService.js';
 import { createInboxRouter } from './inboxes.js';
 
 export interface ApiRouterDependencies {
   readonly config: Config;
   readonly prisma: PrismaClient;
+  readonly inboxService: InboxService;
 }
 
 /**
@@ -23,8 +24,7 @@ export function createApiRouter(deps: ApiRouterDependencies): Router {
 
   router.use(express.json({ limit: '256kb' }));
 
-  const inboxService = createInboxService({ prisma: deps.prisma, config: deps.config });
-  router.use(createInboxRouter({ service: inboxService, config: deps.config }));
+  router.use(createInboxRouter({ service: deps.inboxService, config: deps.config }));
 
   return router;
 }
