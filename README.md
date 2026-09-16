@@ -3,9 +3,9 @@
 **A webhook debugger you can self-host: capture any inbound webhook, watch it arrive live, and
 replay it — including to your `localhost` — without a tunnel.**
 
-> Status: in development. This README was written **before** the code as the scope contract for the
-> build. Every section below describes the v1 target; anything not needed for the demo is listed
-> under [Out of scope](#out-of-scope) rather than being built.
+> Status: v1 implementation complete. Live URL: _set this after deployment_. The CI workflow is at
+> [`.github/workflows/ci.yml`](./.github/workflows/ci.yml); add its repository badge after configuring
+> a Git remote.
 
 ---
 
@@ -24,7 +24,7 @@ Debugging a webhook integration is unusually painful:
 - Gives you a capture URL in one click, no signup.
 - Stores every inbound request **byte for byte** — method, path, query, headers, raw body, source IP,
   timing.
-- Streams new requests into a dashboard within a second of arrival (Server-Sent Events).
+- Streams new requests into the dashboard as they arrive (Server-Sent Events).
 - **Replays** any captured request to a URL of your choice, or to your own machine through an
   outbound-only CLI agent — no tunnel, no inbound port, no public hostname.
 - Verifies **HMAC signatures** (Stripe, GitHub, or a generic scheme) over the exact stored bytes and
@@ -33,7 +33,7 @@ Debugging a webhook integration is unusually painful:
 ## The demo that proves it
 
 1. Create an inbox in the dashboard, copy the capture URL.
-2. Point a real Stripe/GitHub test webhook at it — the event appears in the list in under a second.
+2. Point a real Stripe/GitHub test webhook at it — the event appears live in the list.
 3. Paste the signing secret; the signature pane shows `valid` with the computed digest.
 4. Run `hookscope forward --to http://localhost:3000/webhooks` on your machine.
 5. Hit **Replay** — the captured event lands on your local handler, breakpoints and all.
@@ -68,21 +68,70 @@ provider ──POST /i/{ingestKey}──► API ──insert + NOTIFY──► P
 ## Quick start
 
 ```bash
+docker compose up --build
+```
+
+Open `http://localhost:8080`. The stack starts PostgreSQL, applies migrations, starts the API, and
+serves the dashboard through nginx. Change the development operator token before exposing the stack.
+
+For native development:
+
+```bash
 pnpm install
 docker compose up -d postgres
 cp .env.example .env
-pnpm --filter @hookscope/api migrate:dev
+pnpm migrate
 pnpm dev
 ```
 
-Full instructions land with the Docker stack; see `docs/` as it fills in.
+## Forward to localhost
+
+```bash
+pnpm --filter @hookscope/cli build
+node apps/cli/dist/index.js forward \
+  --api http://localhost:8080 \
+  --inbox INBOX_ID \
+  --token CAPABILITY_TOKEN \
+  --to http://localhost:3000/webhooks \
+  --backfill 5
+```
+
+The agent reconnects with jittered backoff, resumes from its last acknowledged sequence, reports each
+delivery outcome, and drains in-flight work on SIGINT/SIGTERM.
+
+## Contracts and operations
+
+- OpenAPI 3.1: `GET /api/v1/openapi.json`
+- Liveness / readiness: `GET /healthz`, `GET /readyz`
+- Prometheus metrics: `GET /metrics` with the operator bearer token
+- Manual retention prune: `POST /api/v1/ops/prune` with the operator bearer token
+- Configuration: [docs/configuration.md](./docs/configuration.md)
+- Runbook: [docs/runbook.md](./docs/runbook.md)
+- Security model: [docs/security.md](./docs/security.md)
+- Demo: [docs/demo.md](./docs/demo.md)
+
+## Deliverables
+
+- [x] Byte-exact capture with quotas and retention
+- [x] Cursor pagination, search, and live SSE with resume
+- [x] Direct replay with DNS pinning and an outbound localhost agent
+- [x] Stripe, GitHub, and generic HMAC diagnostics
+- [x] Keyboard-operable React dashboard with explicit loading, empty, and failure states
+- [x] OpenAPI, metrics, structured logs, health probes, Docker Compose, and CI
+- [x] Architecture, tradeoff, security, configuration, API, demo, and runbook documentation
+- [x] Measured capture benchmark with methodology and host details
+
+> Demo GIF slot: replace this note with the deployment-specific recording.
 
 ## Out of scope
 
 Deliberately not in v1, and why: user accounts and teams (capability tokens are enough for a
-disposable inbox), automatic forwarding of _every_ event (replay-on-demand proves the hard part),
-payload transformation rules, provider-specific event decoding beyond signature schemes, multi-region
-capture.
+disposable inbox), server-side forwarding rules without a connected agent, payload transformation
+rules, provider-specific event decoding beyond signature schemes, and multi-region capture.
+
+Known operational limits: process-local rate limits scale with the number of API replicas, and
+PostgreSQL `NOTIFY` is repaired by SSE resume rather than guaranteed as a durable queue. The checked-in
+benchmark is a local Docker Desktop measurement, not a production capacity guarantee.
 
 ## License
 

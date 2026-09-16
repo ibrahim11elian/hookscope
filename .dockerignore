@@ -1,0 +1,13 @@
+.git
+.github
+.kiro
+.impeccable
+.playwright-cli
+.codex-*
+**/node_modules
+**/dist
+**/coverage
+output
+.env
+.env.*
+portfolio-project-ideas.md

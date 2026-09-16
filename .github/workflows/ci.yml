@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: hookscope
+          POSTGRES_PASSWORD: hookscope
+          POSTGRES_DB: hookscope_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hookscope -d hookscope_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://hookscope:hookscope@localhost:5432/hookscope_test?schema=public
+      OPS_TOKEN: ci-operator-token-change-me
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.12.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm --filter @hookscope/api migrate:deploy
+      - run: pnpm test
+      - run: pnpm build
+      - run: docker compose build api web
