@@ -35,6 +35,3 @@ bench/results/
 
 # Kiro workspace files (specs, steering) — intentionally not published
 .kiro/
-
-# Source material for this portfolio build — not part of the product
-portfolio-project-ideas.md
