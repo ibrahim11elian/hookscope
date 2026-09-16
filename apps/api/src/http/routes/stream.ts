@@ -1,4 +1,4 @@
-import { STREAM_EVENTS } from '@hookscope/shared';
+import { AppError, MAX_SEQ, STREAM_EVENTS } from '@hookscope/shared';
 import { Router, type Request, type Response } from 'express';
 
 import type { Config } from '../../config/env.js';
@@ -10,7 +10,10 @@ import { requireInbox } from '../middleware/auth.js';
 import { SseStream, type SseRegistry } from '../sse.js';
 
 export interface StreamRouterDependencies {
-  readonly config: Pick<Config, 'SSE_HEARTBEAT_MS' | 'SSE_BACKLOG_LIMIT'>;
+  readonly config: Pick<
+    Config,
+    'SSE_HEARTBEAT_MS' | 'SSE_BACKLOG_LIMIT' | 'SSE_MAX_STREAMS_PER_INBOX' | 'SSE_MAX_STREAMS_TOTAL'
+  >;
   readonly hub: EventHub;
   readonly inboxService: InboxService;
   readonly queryService: RequestQueryService;
@@ -36,7 +39,8 @@ export function resolveLastEventId(req: Request): bigint | null {
   if (candidate === undefined || !/^\d{1,19}$/.test(candidate)) return null;
 
   try {
-    return BigInt(candidate);
+    const seq = BigInt(candidate);
+    return seq <= MAX_SEQ ? seq : null;
   } catch {
     return null;
   }
@@ -54,6 +58,13 @@ export function createStreamRouter(deps: StreamRouterDependencies): Router {
     async (req: Request, res: Response) => {
       const inboxId = req.inbox.id;
       const resumeFrom = resolveLastEventId(req);
+
+      if (
+        hub.countFor(inboxId) >= config.SSE_MAX_STREAMS_PER_INBOX ||
+        registry.size >= config.SSE_MAX_STREAMS_TOTAL
+      ) {
+        throw AppError.rateLimited('Too many live streams are open. Try again shortly.', 5);
+      }
 
       const stream = new SseStream({
         res,

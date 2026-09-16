@@ -116,6 +116,14 @@ export class TokenBucketRateLimiter {
       const wouldBeFull = state.tokens + (now - state.updatedAt) * this.tokensPerMs >= this.limit;
       if (wouldBeFull) this.buckets.delete(candidate);
     }
+
+    // A flood of brand-new keys can fill every bucket before any becomes idle. Keep the memory bound
+    // hard in that case; the oldest key is the least useful state to retain.
+    while (this.buckets.size > this.maxKeys) {
+      const oldest = this.buckets.keys().next().value;
+      if (oldest === undefined) break;
+      this.buckets.delete(oldest);
+    }
   }
 
   reset(): void {

@@ -4,13 +4,19 @@ import type { Config } from '../../config/env.js';
 import type { PrismaClient } from '../../db/prisma.js';
 import type { EventHub } from '../../events/hub.js';
 import type { InboxService } from '../../services/inboxService.js';
+import type { Metrics } from '../../observability/metrics.js';
+import { createPruneService, type PruneService } from '../../services/pruneService.js';
+import { createAgentService } from '../../services/agentService.js';
 import { createReplayService } from '../../services/replayService.js';
 import { createRequestQueryService } from '../../services/requestQueryService.js';
 import type { SseRegistry } from '../sse.js';
 import { createInboxRouter } from './inboxes.js';
+import { createAgentRouter } from './agent.js';
 import { createReplayRouter } from './replays.js';
 import { createRequestRouter } from './requests.js';
 import { createStreamRouter } from './stream.js';
+import { createOpsRouter } from './ops.js';
+import { createOpenApiRouter } from './openapi.js';
 
 export interface ApiRouterDependencies {
   readonly config: Config;
@@ -18,6 +24,8 @@ export interface ApiRouterDependencies {
   readonly inboxService: InboxService;
   readonly hub: EventHub;
   readonly streams: SseRegistry;
+  readonly metrics?: Metrics;
+  readonly pruneService?: PruneService;
 }
 
 /**
@@ -34,14 +42,34 @@ export function createApiRouter(deps: ApiRouterDependencies): Router {
   router.use(express.json({ limit: '256kb' }));
 
   const queryService = createRequestQueryService(deps.prisma);
+  const agentService = createAgentService({
+    prisma: deps.prisma,
+    config: deps.config,
+    ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
+  });
+  const pruneService = deps.pruneService ?? createPruneService(deps.prisma, deps.metrics);
 
   router.use(createInboxRouter({ service: deps.inboxService, config: deps.config }));
+  router.use(createOpenApiRouter());
+  router.use(createOpsRouter(deps.config, pruneService));
+
+  router.use(
+    createAgentRouter({
+      config: deps.config,
+      hub: deps.hub,
+      registry: deps.streams,
+      inboxService: deps.inboxService,
+      queryService,
+      agentService,
+    }),
+  );
 
   router.use(
     createRequestRouter({
       prisma: deps.prisma,
       inboxService: deps.inboxService,
       queryService,
+      config: deps.config,
     }),
   );
 
@@ -49,7 +77,12 @@ export function createApiRouter(deps: ApiRouterDependencies): Router {
     createReplayRouter({
       prisma: deps.prisma,
       config: deps.config,
-      service: createReplayService({ prisma: deps.prisma, config: deps.config }),
+      service: createReplayService({
+        prisma: deps.prisma,
+        config: deps.config,
+        ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
+      }),
+      agentService,
     }),
   );
 

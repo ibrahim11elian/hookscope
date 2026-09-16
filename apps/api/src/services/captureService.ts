@@ -3,6 +3,7 @@ import type { Inbox } from '@prisma/client';
 
 import type { Config } from '../config/env.js';
 import type { PrismaClient } from '../db/prisma.js';
+import type { Metrics } from '../observability/metrics.js';
 import { publishEvent } from '../events/channel.js';
 import { requestCapturedEvent } from '../events/types.js';
 import { generateId } from '../security/tokens.js';
@@ -36,6 +37,7 @@ export interface CaptureService {
 export interface CaptureServiceDependencies {
   readonly prisma: PrismaClient;
   readonly config: Pick<Config, 'INBOX_MAX_REQUESTS'>;
+  readonly metrics?: Metrics;
 }
 
 /**
@@ -60,7 +62,7 @@ export function createCaptureService(deps: CaptureServiceDependencies): CaptureS
       // One transaction so a capture is either fully recorded — row, counter, activity timestamp, and
       // any eviction — or not at all. A crash between the insert and the counter update would
       // otherwise leave the inbox permanently miscounted.
-      return prisma.$transaction(async (tx) => {
+      const captured = await prisma.$transaction(async (tx) => {
         const created = await tx.capturedRequest.create({
           data: {
             id: generateId(),
@@ -125,7 +127,10 @@ export function createCaptureService(deps: CaptureServiceDependencies): CaptureS
             path: input.path,
             bodySize: input.body?.length ?? 0,
             contentType: input.contentType,
+            sourceIp: input.sourceIp,
             receivedAt: created.receivedAt.toISOString(),
+            durationMs: input.durationMs,
+            replayCount: 0,
           }),
         );
 
@@ -136,6 +141,8 @@ export function createCaptureService(deps: CaptureServiceDependencies): CaptureS
           evicted,
         };
       });
+      deps.metrics?.capturedRequests.inc();
+      return captured;
     },
   };
 }

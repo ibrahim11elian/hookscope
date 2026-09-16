@@ -6,12 +6,16 @@ import helmet from 'helmet';
 import type { Config } from '../config/env.js';
 import type { PrismaClient } from '../db/prisma.js';
 import type { EventHub } from '../events/hub.js';
+import type { NotifyBridge } from '../events/notifyBridge.js';
 import type { Logger } from '../observability/logger.js';
+import type { Metrics } from '../observability/metrics.js';
+import type { PruneService } from '../services/pruneService.js';
 import { createCaptureService } from '../services/captureService.js';
 import { createInboxService } from '../services/inboxService.js';
 import { errorHandler, notFoundHandler } from './middleware/error.js';
 import { requestContext } from './middleware/requestContext.js';
 import { createHealthRouter } from './routes/health.js';
+import { createMetricsRouter } from './routes/ops.js';
 import { createIngestRouter } from './routes/ingest.js';
 import { createApiRouter } from './routes/index.js';
 import type { SseRegistry } from './sse.js';
@@ -30,6 +34,9 @@ export interface AppDependencies {
    * stop would otherwise wait on connections that by design never end.
    */
   readonly streams: SseRegistry;
+  readonly bridge?: Pick<NotifyBridge, 'connected'>;
+  readonly metrics?: Metrics;
+  readonly pruneService?: PruneService;
   readonly version?: string;
 }
 
@@ -72,7 +79,7 @@ export function createApp(deps: AppDependencies): Express {
 
   // Trust the reverse proxy for the client address. Without this, every captured request's sourceIp
   // would be the load balancer's, which makes the field useless for debugging.
-  app.set('trust proxy', true);
+  app.set('trust proxy', config.TRUST_PROXY);
 
   // No HTML is served from this origin, so the HTML-oriented policies are turned off and the
   // transport and framing protections are kept.
@@ -83,7 +90,7 @@ export function createApp(deps: AppDependencies): Express {
     }),
   );
 
-  app.use(requestContext(logger));
+  app.use(requestContext(logger, deps.metrics));
 
   // Capture is mounted before CORS on purpose. A webhook provider sends no Origin header and would
   // pass either way, but a developer testing from a web page does send one, and refusing that request
@@ -94,13 +101,27 @@ export function createApp(deps: AppDependencies): Express {
     createIngestRouter({
       config,
       inboxService,
-      captureService: createCaptureService({ prisma, config }),
+      captureService: createCaptureService({
+        prisma,
+        config,
+        ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
+      }),
     }),
   );
 
   app.use(cors(corsOptions(config)));
 
-  app.use(createHealthRouter({ prisma, version: deps.version ?? '0.1.0' }));
+  app.use(
+    createHealthRouter({
+      prisma,
+      ...(deps.bridge !== undefined ? { bridge: deps.bridge } : {}),
+      version: deps.version ?? '0.1.0',
+    }),
+  );
+
+  if (deps.metrics !== undefined) {
+    app.use(createMetricsRouter(config, deps.metrics));
+  }
 
   app.use(
     API_BASE_PATH,
@@ -110,6 +131,8 @@ export function createApp(deps: AppDependencies): Express {
       inboxService,
       hub: deps.hub,
       streams: deps.streams,
+      ...(deps.metrics !== undefined ? { metrics: deps.metrics } : {}),
+      ...(deps.pruneService !== undefined ? { pruneService: deps.pruneService } : {}),
     }),
   );
 

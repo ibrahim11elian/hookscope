@@ -24,11 +24,15 @@ export const requestCapturedEventSchema = z.object({
   path: z.string(),
   bodySize: z.number().int().nonnegative(),
   contentType: z.string().nullable(),
+  sourceIp: z.string(),
   receivedAt: isoDateTimeSchema,
+  durationMs: z.number().int().nonnegative(),
+  replayCount: z.number().int().nonnegative(),
 });
 
 export const replayRequestedEventSchema = z.object({
   inboxId: idSchema,
+  sessionId: idSchema,
   requestId: idSchema,
   replayAttemptId: idSchema,
   target: z.string(),

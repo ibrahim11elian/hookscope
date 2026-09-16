@@ -2,10 +2,12 @@ import { AppError } from '@hookscope/shared';
 import { Router, type Request, type Response } from 'express';
 
 import { checkDatabase, type PrismaClient } from '../../db/prisma.js';
+import type { NotifyBridge } from '../../events/notifyBridge.js';
 
 export interface HealthRouterDependencies {
   readonly prisma: PrismaClient;
   readonly version: string;
+  readonly bridge?: Pick<NotifyBridge, 'connected'>;
 }
 
 /**
@@ -31,7 +33,11 @@ export function createHealthRouter(deps: HealthRouterDependencies): Router {
   router.get('/readyz', async (_req: Request, res: Response) => {
     try {
       await checkDatabase(deps.prisma);
+      if (deps.bridge?.connected === false) {
+        throw AppError.serviceUnavailable('The live event bridge is not connected.');
+      }
     } catch (cause) {
+      if (cause instanceof AppError) throw cause;
       throw AppError.serviceUnavailable('The database is not reachable.', cause);
     }
 

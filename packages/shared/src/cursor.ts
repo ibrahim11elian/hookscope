@@ -17,7 +17,7 @@ import { LIMITS } from './constants.js';
 
 const CURSOR_PREFIX = 'hs1';
 const SEQ_PATTERN = /^\d{1,19}$/;
-const MAX_SEQ = 9_223_372_036_854_775_807n; // PostgreSQL bigint upper bound.
+export const MAX_SEQ = 9_223_372_036_854_775_807n; // PostgreSQL bigint upper bound.
 
 export function encodeCursor(seq: bigint): string {
   if (seq < 0n) {

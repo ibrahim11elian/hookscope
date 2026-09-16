@@ -29,6 +29,7 @@ export interface RequestQueryService {
   list(params: ListRequestsParams): Promise<ListRequestsResponse>;
   /** Returns null when the id does not exist or belongs to a different inbox. */
   detail(requestId: string, inboxId: string): Promise<CapturedRequestDetailDto | null>;
+  detailFromCaptured(request: CapturedRequest): Promise<CapturedRequestDetailDto>;
   /** Highest sequence stored for an inbox, or 0n when it has received nothing. */
   latestSeq(inboxId: string): Promise<bigint>;
   /**
@@ -39,6 +40,8 @@ export interface RequestQueryService {
     afterSeq: bigint,
     limit: number,
   ): Promise<readonly RequestCapturedEvent[]>;
+  /** Most recent events, returned oldest first for agent backfill delivery. */
+  recent(inboxId: string, limit: number): Promise<readonly RequestCapturedEvent[]>;
 }
 
 /**
@@ -271,6 +274,14 @@ export function createRequestQueryService(prisma: PrismaClient): RequestQuerySer
       return toDetailDto(row, row.replays);
     },
 
+    async detailFromCaptured(request) {
+      const replays = await prisma.replayAttempt.findMany({
+        where: { requestId: request.id },
+        orderBy: { createdAt: 'desc' },
+      });
+      return toDetailDto(request, replays);
+    },
+
     async latestSeq(inboxId) {
       const newest = await prisma.capturedRequest.findFirst({
         where: { inboxId },
@@ -296,7 +307,10 @@ export function createRequestQueryService(prisma: PrismaClient): RequestQuerySer
           path: true,
           bodySize: true,
           contentType: true,
+          sourceIp: true,
           receivedAt: true,
+          durationMs: true,
+          _count: { select: { replays: true } },
         },
       });
 
@@ -308,7 +322,47 @@ export function createRequestQueryService(prisma: PrismaClient): RequestQuerySer
         path: row.path,
         bodySize: row.bodySize,
         contentType: row.contentType,
+        sourceIp: row.sourceIp,
         receivedAt: row.receivedAt.toISOString(),
+        durationMs: row.durationMs,
+        replayCount: row._count.replays,
+      }));
+    },
+
+    async recent(inboxId, limit) {
+      if (limit === 0) return [];
+
+      const rows = await prisma.capturedRequest.findMany({
+        where: { inboxId },
+        orderBy: { seq: 'desc' },
+        take: limit,
+        select: {
+          id: true,
+          seq: true,
+          inboxId: true,
+          method: true,
+          path: true,
+          bodySize: true,
+          contentType: true,
+          sourceIp: true,
+          receivedAt: true,
+          durationMs: true,
+          _count: { select: { replays: true } },
+        },
+      });
+
+      return rows.reverse().map((row) => ({
+        inboxId: row.inboxId,
+        requestId: row.id,
+        seq: row.seq.toString(),
+        method: row.method as CaptureMethod,
+        path: row.path,
+        bodySize: row.bodySize,
+        contentType: row.contentType,
+        sourceIp: row.sourceIp,
+        receivedAt: row.receivedAt.toISOString(),
+        durationMs: row.durationMs,
+        replayCount: row._count.replays,
       }));
     },
   };

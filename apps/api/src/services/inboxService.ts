@@ -98,7 +98,9 @@ export function createInboxService(deps: InboxServiceDependencies): InboxService
       const referenceHash = inbox?.tokenHash ?? NON_MATCHING_HASH;
       const matches = tokenMatchesHash(token, referenceHash);
 
-      if (inbox === null || !matches) throw AppError.unauthorized();
+      if (inbox === null || !matches || inbox.expiresAt.getTime() <= Date.now()) {
+        throw AppError.unauthorized();
+      }
 
       return inbox;
     },

@@ -35,12 +35,13 @@ export function createInboxRouter(deps: InboxRouterDependencies): Router {
       message: 'Too many inboxes created from this address. Try again shortly.',
     }),
     async (req: Request, res: Response) => {
-      const input = createInboxRequestSchema.parse(req.body);
+      const input = createInboxRequestSchema.parse(req.body ?? {});
       const created = await service.create(input);
 
       req.log.info({ inboxId: created.inbox.id }, 'inbox created');
 
       res.setHeader('location', `/api/v1/inboxes/${created.inbox.id}`);
+      res.setHeader('cache-control', 'no-store');
       // The capability token appears in this response and nowhere else, ever.
       sendJson(res, 201, createInboxResponseSchema, created);
     },

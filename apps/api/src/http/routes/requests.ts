@@ -1,5 +1,4 @@
 import {
-  AppError,
   capturedRequestDetailSchema,
   listRequestsQuerySchema,
   listRequestsResponseSchema,
@@ -9,10 +8,12 @@ import {
 import { verifySignature } from '@hookscope/shared/signatures';
 import { Router, type Request, type Response } from 'express';
 
+import type { Config } from '../../config/env.js';
 import type { PrismaClient } from '../../db/prisma.js';
 import type { InboxService } from '../../services/inboxService.js';
 import { toStringMap, type RequestQueryService } from '../../services/requestQueryService.js';
 import { requireCapturedRequest, requireInbox } from '../middleware/auth.js';
+import { rateLimit, TokenBucketRateLimiter } from '../rateLimit.js';
 import { sendJson } from '../respond.js';
 
 /** Shared instance for requests that carried no body; verification still runs over zero bytes. */
@@ -22,11 +23,16 @@ export interface RequestRouterDependencies {
   readonly prisma: PrismaClient;
   readonly inboxService: InboxService;
   readonly queryService: RequestQueryService;
+  readonly config: Pick<Config, 'VERIFY_RATE_PER_MIN'>;
 }
 
 export function createRequestRouter(deps: RequestRouterDependencies): Router {
   const router = Router();
   const { inboxService, queryService, prisma } = deps;
+  const verifyLimiter = new TokenBucketRateLimiter({
+    limit: deps.config.VERIFY_RATE_PER_MIN,
+    windowMs: 60_000,
+  });
 
   router.get(
     '/inboxes/:id/requests',
@@ -51,11 +57,7 @@ export function createRequestRouter(deps: RequestRouterDependencies): Router {
     '/requests/:id',
     requireCapturedRequest(prisma),
     async (req: Request, res: Response) => {
-      const detail = await queryService.detail(req.capturedRequest.id, req.inbox.id);
-
-      // The middleware already proved the request exists and belongs to this inbox, so a null here
-      // means it was deleted in the interim.
-      if (detail === null) throw AppError.notFound('No such captured request.');
+      const detail = await queryService.detailFromCaptured(req.capturedRequest);
 
       sendJson(res, 200, capturedRequestDetailSchema, detail);
     },
@@ -71,6 +73,11 @@ export function createRequestRouter(deps: RequestRouterDependencies): Router {
   router.post(
     '/requests/:id/verify',
     requireCapturedRequest(prisma),
+    rateLimit({
+      limiter: verifyLimiter,
+      keyFor: (req) => req.inbox.id,
+      message: 'Too many signature checks for this inbox. Try again shortly.',
+    }),
     (req: Request, res: Response) => {
       const input = verifyRequestSchema.parse(req.body);
       const captured = req.capturedRequest;

@@ -178,7 +178,7 @@ model AgentSession {
 
   label String? @db.VarChar(80)
 
-  /// Methods the agent wants; null means all of them.
+  /// Methods the agent wants; an empty array means all of them.
   methods String[] @db.VarChar(10)
 
   connectedAt DateTime @default(now()) @db.Timestamptz(3)

@@ -1,9 +1,11 @@
-import { AppError, createReplayRequestSchema, replayAttemptSchema } from '@hookscope/shared';
+import { createReplayRequestSchema, replayAttemptSchema } from '@hookscope/shared';
 import { Router, type Request, type Response } from 'express';
 
 import type { Config } from '../../config/env.js';
 import type { PrismaClient } from '../../db/prisma.js';
 import type { ReplayService } from '../../services/replayService.js';
+import { toReplayDto } from '../../services/requestQueryService.js';
+import type { AgentService } from '../../services/agentService.js';
 import { requireCapturedRequest, requireReplayAttempt } from '../middleware/auth.js';
 import { rateLimit, TokenBucketRateLimiter } from '../rateLimit.js';
 import { sendJson } from '../respond.js';
@@ -12,6 +14,7 @@ export interface ReplayRouterDependencies {
   readonly prisma: PrismaClient;
   readonly config: Pick<Config, 'REPLAY_RATE_PER_MIN'>;
   readonly service: ReplayService;
+  readonly agentService: AgentService;
 }
 
 export function createReplayRouter(deps: ReplayRouterDependencies): Router {
@@ -38,18 +41,13 @@ export function createReplayRouter(deps: ReplayRouterDependencies): Router {
     async (req: Request, res: Response) => {
       const input = createReplayRequestSchema.parse(req.body);
 
-      if (input.mode === 'AGENT') {
-        // The agent protocol arrives in the next step; until then this is an honest refusal rather
-        // than a silent no-op.
-        throw AppError.agentNotConnected(
-          'Agent-mode replay is not available yet. Supply a target URL to replay directly.',
-        );
-      }
-
-      const attempt = await service.replayDirect({
-        capturedRequest: req.capturedRequest,
-        targetUrl: input.targetUrl,
-      });
+      const attempt =
+        input.mode === 'AGENT'
+          ? await deps.agentService.queueReplay(req.capturedRequest)
+          : await service.replayDirect({
+              capturedRequest: req.capturedRequest,
+              targetUrl: input.targetUrl,
+            });
 
       req.log.info(
         {
@@ -63,18 +61,13 @@ export function createReplayRouter(deps: ReplayRouterDependencies): Router {
         'replay attempted',
       );
 
-      // 201: a replay attempt was created, whatever the target then said about it. The attempt's own
-      // status carries the delivery outcome.
       res.setHeader('location', `/api/v1/replays/${attempt.id}`);
-      sendJson(res, 201, replayAttemptSchema, attempt);
+      sendJson(res, input.mode === 'AGENT' ? 202 : 201, replayAttemptSchema, attempt);
     },
   );
 
-  router.get('/replays/:id', requireReplayAttempt(prisma), async (req: Request, res: Response) => {
-    const attempt = await service.findAttempt(req.replayAttempt.id, req.inbox.id);
-    if (attempt === null) throw AppError.notFound('No such replay attempt.');
-
-    sendJson(res, 200, replayAttemptSchema, attempt);
+  router.get('/replays/:id', requireReplayAttempt(prisma), (req: Request, res: Response) => {
+    sendJson(res, 200, replayAttemptSchema, toReplayDto(req.replayAttempt));
   });
 
   return router;

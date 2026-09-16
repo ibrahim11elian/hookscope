@@ -103,6 +103,9 @@ export function errorHandler(): ErrorRequestHandler {
     if (appError.retryAfterSeconds !== undefined) {
       res.setHeader('retry-after', String(appError.retryAfterSeconds));
     }
+    if (appError.code === ERROR_CODES.UNAUTHORIZED) {
+      res.setHeader('www-authenticate', 'Bearer realm="hookscope"');
+    }
 
     res.status(appError.httpStatus).json(appError.toEnvelope(req.id));
   };

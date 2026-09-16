@@ -13,6 +13,28 @@ const booleanFromString = z
   .enum(['true', 'false', '1', '0'])
   .transform((value) => value === 'true' || value === '1');
 
+const trustProxySchema = z
+  .string()
+  .default('false')
+  .transform((value, ctx): boolean | number | string => {
+    const normalized = value.trim();
+    if (normalized === 'false' || normalized === '0' || normalized.length === 0) return false;
+    if (normalized === 'true') return true;
+    if (/^\d+$/.test(normalized)) return Number(normalized);
+    if (normalized.split(',').every((entry) => entry.trim().length > 0)) return normalized;
+    ctx.addIssue({
+      code: 'custom',
+      message: 'TRUST_PROXY must be false, true, a hop count, or a comma-separated proxy list.',
+    });
+    return z.NEVER;
+  });
+
+const portListSchema = z
+  .string()
+  .default('80,443')
+  .transform((value) => value.split(',').map((port) => Number(port.trim())))
+  .pipe(z.array(z.number().int().min(1).max(65_535)).min(1));
+
 /**
  * `z.url()` is not sufficient here: `new URL('localhost:5173')` parses happily with the protocol
  * `localhost:`, so a common misconfiguration would pass validation and then never match a real
@@ -58,6 +80,7 @@ const envSchema = z
       .default('info'),
 
     DATABASE_URL: z.string().min(1, 'DATABASE_URL is required.'),
+    TRUST_PROXY: trustProxySchema,
 
     PUBLIC_BASE_URL: baseUrlSchema.default('http://localhost:4000'),
     // The default is expressed as the parsed value, not the raw string, because `.default()` on a
@@ -84,16 +107,27 @@ const envSchema = z
     CAPTURE_RATE_PER_MIN: z.coerce.number().int().min(1).max(100_000).default(600),
     INBOX_CREATE_RATE_PER_HOUR: z.coerce.number().int().min(1).max(100_000).default(60),
     REPLAY_RATE_PER_MIN: z.coerce.number().int().min(1).max(100_000).default(60),
+    VERIFY_RATE_PER_MIN: z.coerce.number().int().min(1).max(100_000).default(120),
 
     REPLAY_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(10_000),
+    REPLAY_ALLOWED_PORTS: portListSchema,
     ALLOW_PRIVATE_REPLAY_TARGETS: booleanFromString.default(false),
 
     SSE_HEARTBEAT_MS: z.coerce.number().int().min(1000).max(300_000).default(15_000),
     SSE_BACKLOG_LIMIT: z.coerce.number().int().min(1).max(LIMITS.sseBacklogMax).default(100),
+    SSE_MAX_STREAMS_PER_INBOX: z.coerce.number().int().min(1).max(10_000).default(20),
+    SSE_MAX_STREAMS_TOTAL: z.coerce.number().int().min(1).max(100_000).default(2_000),
 
     PRUNE_INTERVAL_MS: z.coerce.number().int().min(1000).max(86_400_000).default(300_000),
 
-    OPS_TOKEN: z.string().min(16).optional(),
+    OPS_TOKEN: z
+      .string()
+      .min(16)
+      .regex(
+        /^[A-Za-z0-9._~+/-]+=*$/,
+        'OPS_TOKEN must contain only characters valid in a bearer token.',
+      )
+      .optional(),
   })
   .superRefine((value, ctx) => {
     if (value.NODE_ENV === 'production' && value.OPS_TOKEN === undefined) {

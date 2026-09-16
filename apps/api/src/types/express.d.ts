@@ -20,7 +20,7 @@ declare global {
        * checked.
        */
       inbox: Inbox;
-      /** Set by `requireCapturedRequest` and by `requireReplayAttempt`. */
+      /** Set by `requireCapturedRequest`. */
       capturedRequest: CapturedRequest;
       /** Set by `requireReplayAttempt` on routes addressed by replay-attempt id. */
       replayAttempt: ReplayAttempt;

@@ -10,6 +10,7 @@ import { Agent, request as undiciRequest } from 'undici';
 
 import type { Config } from '../config/env.js';
 import type { PrismaClient } from '../db/prisma.js';
+import type { Metrics } from '../observability/metrics.js';
 import { generateId } from '../security/tokens.js';
 import { toReplayDto, toStringMap } from './requestQueryService.js';
 
@@ -20,15 +21,17 @@ export interface ReplayDirectInput {
 
 export interface ReplayService {
   replayDirect(input: ReplayDirectInput): Promise<ReplayAttemptDto>;
-  /** Returns null when the attempt does not exist or belongs to a different inbox. */
-  findAttempt(attemptId: string, inboxId: string): Promise<ReplayAttemptDto | null>;
 }
 
 export interface ReplayServiceDependencies {
   readonly prisma: PrismaClient;
-  readonly config: Pick<Config, 'REPLAY_TIMEOUT_MS' | 'ALLOW_PRIVATE_REPLAY_TARGETS'>;
+  readonly config: Pick<
+    Config,
+    'REPLAY_TIMEOUT_MS' | 'REPLAY_ALLOWED_PORTS' | 'ALLOW_PRIVATE_REPLAY_TARGETS'
+  >;
   /** Injected in tests so the SSRF guard can be exercised without real DNS. */
   readonly lookup?: DnsLookup;
+  readonly metrics?: Metrics;
 }
 
 /**
@@ -175,6 +178,12 @@ export function createReplayService(deps: ReplayServiceDependencies): ReplayServ
       },
     });
 
+    deps.metrics?.replayOutcomes.inc({
+      mode: updated.mode,
+      status: updated.status,
+      failure_kind: updated.failureKind ?? 'none',
+    });
+
     return toReplayDto(updated);
   }
 
@@ -198,6 +207,7 @@ export function createReplayService(deps: ReplayServiceDependencies): ReplayServ
       try {
         target = await validateReplayTarget(input.targetUrl, {
           allowPrivateTargets: config.ALLOW_PRIVATE_REPLAY_TARGETS,
+          allowedPorts: config.REPLAY_ALLOWED_PORTS,
           ...(deps.lookup !== undefined ? { lookup: deps.lookup } : {}),
         });
       } catch (error) {
@@ -233,7 +243,10 @@ export function createReplayService(deps: ReplayServiceDependencies): ReplayServ
         const response = await undiciRequest(url, {
           method: input.capturedRequest.method as 'GET',
           headers,
-          ...(input.capturedRequest.body !== null && input.capturedRequest.body.length > 0
+          ...(input.capturedRequest.method !== 'GET' &&
+          input.capturedRequest.method !== 'HEAD' &&
+          input.capturedRequest.body !== null &&
+          input.capturedRequest.body.length > 0
             ? { body: Buffer.from(input.capturedRequest.body) }
             : {}),
           dispatcher: agent,
@@ -275,20 +288,8 @@ export function createReplayService(deps: ReplayServiceDependencies): ReplayServ
           durationMs: elapsedMs(),
         });
       } finally {
-        await agent.close();
+        await agent.close().catch(() => undefined);
       }
-    },
-
-    async findAttempt(attemptId, inboxId) {
-      const attempt = await prisma.replayAttempt.findUnique({
-        where: { id: attemptId },
-        include: { request: { select: { inboxId: true } } },
-      });
-
-      // Belonging to another inbox is indistinguishable from not existing.
-      if (attempt?.request.inboxId !== inboxId) return null;
-
-      return toReplayDto(attempt);
     },
   };
 }

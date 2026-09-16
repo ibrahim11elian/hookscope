@@ -58,17 +58,20 @@ export function requireReplayAttempt(
         ? null
         : await prisma.replayAttempt.findUnique({
             where: { id: attemptId },
-            include: { request: { include: { inbox: true } } },
+            include: { request: { select: { inbox: true } } },
           });
 
-    if (attempt === null || !tokenMatchesHash(token, attempt.request.inbox.tokenHash)) {
+    if (
+      attempt === null ||
+      attempt.request.inbox.expiresAt.getTime() <= Date.now() ||
+      !tokenMatchesHash(token, attempt.request.inbox.tokenHash)
+    ) {
       req.log.warn({ replayAttemptId: attemptId, ip: req.ip }, 'replay attempt access denied');
       next(AppError.notFound('No such replay attempt.'));
       return;
     }
 
     req.inbox = attempt.request.inbox;
-    req.capturedRequest = attempt.request;
     req.replayAttempt = attempt;
     next();
   };
@@ -113,7 +116,11 @@ export function requireCapturedRequest(
       include: { inbox: true },
     });
 
-    if (captured === null || !tokenMatchesHash(token, captured.inbox.tokenHash)) {
+    if (
+      captured === null ||
+      captured.inbox.expiresAt.getTime() <= Date.now() ||
+      !tokenMatchesHash(token, captured.inbox.tokenHash)
+    ) {
       req.log.warn({ capturedRequestId: requestId, ip: req.ip }, 'captured request access denied');
       next(AppError.notFound('No such captured request.'));
       return;

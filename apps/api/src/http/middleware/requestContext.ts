@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
 import type { Logger } from '../../observability/logger.js';
+import type { Metrics } from '../../observability/metrics.js';
 
 export const REQUEST_ID_HEADER = 'x-request-id';
 
@@ -41,7 +42,7 @@ function routeLabel(req: Request): string {
  * Logging happens on the response's `finish` event rather than by wrapping `res.end`, so it records
  * what the client actually received, including responses produced by the error middleware.
  */
-export function requestContext(logger: Logger): RequestHandler {
+export function requestContext(logger: Logger, metrics?: Metrics): RequestHandler {
   return function requestContextMiddleware(req: Request, res: Response, next: NextFunction): void {
     req.id = resolveRequestId(req.headers[REQUEST_ID_HEADER]);
     req.startedAt = process.hrtime.bigint();
@@ -60,6 +61,7 @@ export function requestContext(logger: Logger): RequestHandler {
         ip: req.ip,
         contentLength: res.getHeader('content-length'),
       };
+      metrics?.recordHttp(req.method, details.route, res.statusCode, details.durationMs);
 
       if (res.statusCode >= 500) {
         req.log.error(details, 'request failed');

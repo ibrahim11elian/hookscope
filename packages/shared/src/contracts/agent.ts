@@ -10,6 +10,7 @@ import { replayFailureKindSchema } from './replay.js';
  * so delivery reports can be attributed to a target.
  */
 export const createAgentSessionRequestSchema = z.object({
+  inboxId: idSchema,
   target: z.url().max(LIMITS.replayTargetMaxLength),
   methods: z.array(z.enum(CAPTURE_METHODS)).nonempty().optional(),
   /** Free-form label shown in the dashboard, e.g. a hostname. */
@@ -22,6 +23,7 @@ export const agentSessionSchema = z.object({
   target: z.string(),
   label: z.string().nullable(),
   connectedAt: isoDateTimeSchema,
+  lastSeenAt: isoDateTimeSchema,
 });
 
 export const agentStreamQuerySchema = z.object({
