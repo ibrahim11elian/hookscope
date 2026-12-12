@@ -1,366 +1,482 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type {
+  AgentSessionDto,
   CapturedRequestDetailDto,
-  DigestEncoding,
-  HmacAlgorithm,
-  SignatureScheme,
-  VerifyRequest,
+  ReplayAttemptDto,
+  VerifyResponse,
 } from '@hookscope/shared';
-import { useState } from 'react';
+import {
+  useId,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type Ref,
+  type RefObject,
+} from 'react';
 
-import { api } from '../api/client';
+import { useReplayAttempts } from '../hooks/useReplayAttempts';
+import { copyText } from '../lib/clipboard';
+import { curlCommand } from '../lib/curl';
+import {
+  formatAgo,
+  formatBytes,
+  formatDateTime,
+  formatTimeMs,
+  plural,
+  useNow,
+} from '../lib/format';
+import { highlightJson } from '../lib/highlight';
+import {
+  bodyText,
+  headerLines,
+  headerValues,
+  rawRequestText,
+  requestTarget,
+  signatureHint,
+} from '../lib/rawRequest';
+import type { InboxSession } from '../lib/session';
+import { CopyButton } from './CopyButton';
+import { DeliveryRail, type ReplayHandle } from './DeliveryRail';
+import { Icon } from './Icons';
+import { attemptRoute, attemptTitle, attemptTone } from './replayText';
+import { SignaturePanel } from './SignaturePanel';
+
+/** Keyboard shortcuts the request list forwards to the open request. */
+export interface RequestActions {
+  readonly replay: () => void;
+  readonly copyCurl: () => void;
+}
 
 interface Props {
+  readonly session: InboxSession;
   readonly request: CapturedRequestDetailDto;
-  readonly token: string;
+  readonly captureUrl: string | null;
+  readonly agent: AgentSessionDto | null | undefined;
+  readonly headingRef: RefObject<HTMLHeadingElement | null>;
+  readonly actionsRef: Ref<RequestActions>;
+  readonly onConnectAgent: () => void;
+  /** Whether the Delivery panel is expanded; it stays mounted either way so R still replays. */
+  readonly deliveryOpen: boolean;
+  /** Absent where the panel cannot collapse (phones). */
+  readonly onToggleDelivery: (() => void) | undefined;
 }
 
-type Tab = 'body' | 'headers' | 'signature' | 'replays';
+const TABS = ['raw', 'body', 'headers', 'signature', 'replays'] as const;
+type Tab = (typeof TABS)[number];
+const TAB_LABELS: Record<Tab, string> = {
+  raw: 'Raw',
+  body: 'Body',
+  headers: 'Headers',
+  signature: 'Signature',
+  replays: 'Replays',
+};
 
-function bodyText(request: CapturedRequestDetailDto): string {
-  const body = request.body;
-  if (body.encoding === 'empty') return 'This request has no body.';
-  if (body.encoding === 'base64') return body.base64;
-  if (body.json.valid) {
+export function RequestDetail(props: Props) {
+  const { session, request, captureUrl, agent, headingRef, actionsRef, onConnectAgent } = props;
+  const { deliveryOpen, onToggleDelivery } = props;
+  const [tab, setTab] = useState<Tab>('raw');
+  const [justQueued, setJustQueued] = useState<ReplayAttemptDto | null>(null);
+  const [verified, setVerified] = useState<VerifyResponse | null>(null);
+  const tabRefs = useRef<Partial<Record<Tab, HTMLButtonElement | null>>>({});
+  const replayRef = useRef<ReplayHandle>(null);
+  const baseId = useId();
+  const now = useNow(5_000);
+  const attempts = useReplayAttempts(session, request.id, request.replays, justQueued);
+  const hint = signatureHint(request.headers);
+  const headers = headerLines(request);
+
+  const curl = useMemo(() => {
+    if (captureUrl === null) return null;
     try {
-      return JSON.stringify(JSON.parse(body.text), null, 2);
+      return curlCommand(request, captureUrl);
     } catch {
-      return body.text;
+      return null;
     }
-  }
-  return body.text;
-}
+  }, [request, captureUrl]);
 
-export function RequestDetail({ request, token }: Props) {
-  const [tab, setTab] = useState<Tab>('body');
-  const [targetUrl, setTargetUrl] = useState('http://localhost:3000/webhooks');
-  const [secret, setSecret] = useState('');
-  const [scheme, setScheme] = useState<SignatureScheme>('stripe');
-  const [headerName, setHeaderName] = useState('x-signature');
-  const [algorithm, setAlgorithm] = useState<HmacAlgorithm>('sha256');
-  const [encoding, setEncoding] = useState<DigestEncoding>('hex');
-  const [prefix, setPrefix] = useState('');
-  const [payloadTemplate, setPayloadTemplate] = useState('{body}');
-  const [timestampHeaderName, setTimestampHeaderName] = useState('');
-  const [toleranceSeconds, setToleranceSeconds] = useState('');
-  const client = useQueryClient();
+  useImperativeHandle(actionsRef, () => ({
+    replay: () => replayRef.current?.replay(),
+    copyCurl: () => {
+      if (curl !== null) void copyText(curl);
+    },
+  }));
 
-  const replay = useMutation({
-    mutationFn: (mode: 'DIRECT' | 'AGENT') =>
-      api.replay(request.id, token, mode === 'DIRECT' ? { mode, targetUrl } : { mode }),
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ['request', request.id] });
-    },
-  });
-  const verify = useMutation({
-    mutationFn: () => {
-      const input: VerifyRequest =
-        scheme === 'generic'
-          ? {
-              scheme,
-              secret,
-              options: {
-                headerName,
-                algorithm,
-                encoding,
-                payloadTemplate,
-                ...(prefix.trim() ? { prefix } : {}),
-                ...(timestampHeaderName.trim() ? { timestampHeaderName } : {}),
-                ...(toleranceSeconds.trim() ? { toleranceSeconds: Number(toleranceSeconds) } : {}),
-              },
-            }
-          : scheme === 'github'
-            ? { scheme, secret, algorithm: 'sha256' }
-            : { scheme, secret };
-      return api.verify(request.id, token, input);
-    },
+  const selectTab = (next: Tab, focus: boolean): void => {
+    setTab(next);
+    if (focus) tabRefs.current[next]?.focus();
+  };
+
+  const onTabKey = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    const index = TABS.indexOf(tab);
+    const moves: Record<string, number> = {
+      ArrowRight: (index + 1) % TABS.length,
+      ArrowLeft: (index - 1 + TABS.length) % TABS.length,
+      Home: 0,
+      End: TABS.length - 1,
+    };
+    const next = moves[event.key];
+    const target = next === undefined ? undefined : TABS[next];
+    if (target === undefined) return;
+    event.preventDefault();
+    selectTab(target, true);
+  };
+
+  const counts: Partial<Record<Tab, number>> = {
+    headers: headers.length,
+    ...(attempts.length > 0 ? { replays: attempts.length } : {}),
+  };
+
+  const panel = (name: Tab) => ({
+    role: 'tabpanel' as const,
+    id: `${baseId}-panel-${name}`,
+    'aria-labelledby': `${baseId}-tab-${name}`,
+    hidden: tab !== name,
   });
 
   return (
-    <article className="request-detail">
-      <header className="detail-heading">
-        <div>
-          <span className={`method method-${request.method.toLowerCase()}`}>{request.method}</span>
-          <h2 id="request-detail-heading" tabIndex={-1}>
-            {request.path}
+    <article
+      className="request-detail"
+      data-delivery={deliveryOpen ? 'open' : 'closed'}
+      aria-labelledby={`${baseId}-heading`}
+    >
+      <div className="request-main">
+        <header className="request-head">
+          <h2 id={`${baseId}-heading`} ref={headingRef} tabIndex={-1} className="request-line">
+            <b>{request.method}</b> {requestTarget(request)} <span className="proto">HTTP/1.1</span>
           </h2>
-        </div>
-        <dl>
-          <div>
-            <dt>Received</dt>
-            <dd>{new Date(request.receivedAt).toLocaleString()}</dd>
-          </div>
-          <div>
-            <dt>Source</dt>
-            <dd>{request.sourceIp}</dd>
-          </div>
-          <div>
-            <dt>Capture</dt>
-            <dd>{request.durationMs} ms</dd>
-          </div>
-          <div>
-            <dt>Size</dt>
-            <dd>{request.bodySize.toLocaleString()} B</dd>
-          </div>
-        </dl>
-      </header>
-
-      <nav className="detail-tabs" aria-label="Request detail">
-        {(['body', 'headers', 'signature', 'replays'] as const).map((name) => (
-          <button
-            key={name}
-            aria-current={tab === name ? 'page' : undefined}
-            onClick={() => {
-              setTab(name);
-            }}
-          >
-            {name}
-          </button>
-        ))}
-      </nav>
-
-      {tab === 'body' && (
-        <section className="tab-panel">
-          {request.body.encoding === 'utf8' &&
-            !request.body.json.valid &&
-            request.contentType?.includes('json') && (
-              <p className="inline-warning">JSON parse failed: {request.body.json.error}</p>
+          <p className="request-meta">
+            <span title={formatDateTime(request.receivedAt)}>
+              Received {formatTimeMs(request.receivedAt)} ({formatAgo(request.receivedAt, now)})
+            </span>
+            {' · '}
+            {request.bodySize === 0 ? 'no body' : `${formatBytes(request.bodySize)} body`}
+            {' · '}from {request.sourceIp}
+            {hint !== null && (
+              <>
+                {' · '}
+                {hint.provider} signature header present,{' '}
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={() => {
+                    selectTab('signature', true);
+                  }}
+                >
+                  {verified === null
+                    ? 'not checked yet'
+                    : verified.valid
+                      ? 'checked: valid'
+                      : 'checked: does not verify'}
+                </button>
+              </>
             )}
-          <pre className="payload-view">{bodyText(request)}</pre>
-        </section>
-      )}
+          </p>
+        </header>
 
-      {tab === 'headers' && (
-        <section className="tab-panel table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Value</th>
+        <div className="tabs" role="tablist" aria-label="Request views">
+          {TABS.map((name) => (
+            <button
+              key={name}
+              ref={(element) => {
+                tabRefs.current[name] = element;
+              }}
+              type="button"
+              role="tab"
+              id={`${baseId}-tab-${name}`}
+              aria-controls={`${baseId}-panel-${name}`}
+              aria-selected={tab === name}
+              tabIndex={tab === name ? 0 : -1}
+              className="tab"
+              onClick={() => {
+                selectTab(name, false);
+              }}
+              onKeyDown={onTabKey}
+            >
+              {TAB_LABELS[name]}
+              {counts[name] !== undefined && <span className="count">{counts[name]}</span>}
+            </button>
+          ))}
+        </div>
+
+        {/* Panels stay mounted so form input survives switching tabs. */}
+        <section {...panel('raw')}>
+          <RawView request={request} curl={curl} signatureHeader={hint?.header ?? null} />
+        </section>
+        <section {...panel('body')}>
+          <BodyView request={request} />
+        </section>
+        <section {...panel('headers')}>
+          <HeadersView request={request} signatureHeader={hint?.header ?? null} />
+        </section>
+        <section {...panel('signature')}>
+          <SignaturePanel
+            session={session}
+            request={request}
+            onResult={setVerified}
+            onShowHeader={() => {
+              selectTab('headers', true);
+            }}
+          />
+        </section>
+        <section {...panel('replays')}>
+          <ReplaysView attempts={attempts.map((tracked) => tracked.attempt)} />
+        </section>
+      </div>
+
+      <DeliveryRail
+        open={deliveryOpen}
+        onToggle={onToggleDelivery}
+        session={session}
+        request={request}
+        attempts={attempts}
+        agent={agent}
+        onQueued={setJustQueued}
+        onConnectAgent={onConnectAgent}
+        handleRef={replayRef}
+      />
+    </article>
+  );
+}
+
+function RawView({
+  request,
+  curl,
+  signatureHeader,
+}: {
+  readonly request: CapturedRequestDetailDto;
+  readonly curl: string | null;
+  readonly signatureHeader: string | null;
+}) {
+  const lines = headerLines(request);
+  const body = bodyText(request);
+  return (
+    <div className="box">
+      <div className="box-head">
+        <span>
+          As captured · {plural(lines.length, 'header', 'headers')} ·{' '}
+          {request.bodySize === 0 ? 'no body' : `${formatBytes(request.bodySize)} body`}
+        </span>
+        <span className="spacer" />
+        {curl !== null && (
+          <CopyButton
+            value={curl}
+            label="Copy as cURL"
+            copiedMessage="cURL copied"
+            className="btn btn-sm"
+          />
+        )}
+        <CopyButton
+          value={rawRequestText(request)}
+          label="Copy raw"
+          copiedMessage="Raw request copied"
+          className="btn btn-sm"
+        />
+      </div>
+      {request.body.encoding === 'base64' && (
+        <p className="box-note">
+          <Icon name="alert" size={14} />
+          The body is not valid UTF-8 text, so it is shown as Base64.
+        </p>
+      )}
+      <pre className="code" tabIndex={0} aria-label="Raw request">
+        <b>{request.method}</b> {requestTarget(request)} HTTP/1.1{'\n'}
+        {lines.map((line, index) => (
+          <span key={index} className={line.name === signatureHeader ? 'sig' : undefined}>
+            <span className="k">{line.name}:</span> {line.value}
+            {'\n'}
+          </span>
+        ))}
+        {body !== '' && `\n${body}`}
+      </pre>
+    </div>
+  );
+}
+
+function prettyJson(text: string): string | null {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return null;
+  }
+}
+
+function BodyView({ request }: { readonly request: CapturedRequestDetailDto }) {
+  const { body } = request;
+  const pretty = body.encoding === 'utf8' && body.json.valid ? prettyJson(body.text) : null;
+  const [view, setView] = useState<'pretty' | 'raw'>('pretty');
+  const [wrap, setWrap] = useState(true);
+
+  if (body.encoding === 'empty') {
+    return (
+      <div className="box">
+        <p className="empty-note">This {request.method} request arrived without a body.</p>
+      </div>
+    );
+  }
+
+  const raw = bodyText(request);
+  const showPretty = pretty !== null && view === 'pretty';
+  const text = showPretty ? pretty : raw;
+  const lineCount = text.split('\n').length;
+  const kind = body.encoding === 'base64' ? 'Binary, as Base64' : pretty !== null ? 'JSON' : 'Text';
+
+  return (
+    <div className="box">
+      <div className="box-head">
+        {pretty !== null && (
+          <div className="segmented sm" role="group" aria-label="Body view">
+            {(['pretty', 'raw'] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={view === value}
+                onClick={() => {
+                  setView(value);
+                }}
+              >
+                {value === 'pretty' ? 'Formatted' : 'As received'}
+              </button>
+            ))}
+          </div>
+        )}
+        <span>
+          {kind} · {plural(lineCount, 'line', 'lines')} · {formatBytes(body.size)}
+        </span>
+        <span className="spacer" />
+        <button
+          type="button"
+          className="btn btn-sm"
+          aria-pressed={wrap}
+          onClick={() => {
+            setWrap((value) => !value);
+          }}
+        >
+          {wrap && <Icon name="check" size={12} />}
+          Wrap lines
+        </button>
+        <CopyButton
+          value={text}
+          label="Copy body"
+          copiedMessage="Body copied"
+          className="btn btn-sm"
+        />
+      </div>
+      {body.encoding === 'utf8' &&
+        !body.json.valid &&
+        request.contentType?.includes('json') === true && (
+          <p className="box-note">
+            <Icon name="alert" size={14} />
+            Sent as JSON but does not parse: {body.json.error}. Shown exactly as received.
+          </p>
+        )}
+      <div className="code-numbered">
+        <div className="code-gutter" aria-hidden="true">
+          {Array.from({ length: lineCount }, (_, index) => index + 1).join('\n')}
+        </div>
+        <pre className={`code${wrap ? '' : ' no-wrap'}`} tabIndex={0} aria-label="Request body">
+          {showPretty ? highlightJson(text) : text}
+        </pre>
+      </div>
+    </div>
+  );
+}
+
+function HeadersView({
+  request,
+  signatureHeader,
+}: {
+  readonly request: CapturedRequestDetailDto;
+  readonly signatureHeader: string | null;
+}) {
+  const headers = Object.entries(request.headers);
+  const query = Object.entries(request.query);
+  return (
+    <div className="stack">
+      <div className="box">
+        <div className="box-head">
+          <span>{plural(headers.length, 'header', 'headers')}</span>
+          <span className="spacer" />
+          <CopyButton
+            value={JSON.stringify(request.headers, null, 2)}
+            label="Copy as JSON"
+            copiedMessage="Headers copied"
+            className="btn btn-sm"
+          />
+        </div>
+        <table className="kv">
+          <caption className="visually-hidden">Request headers</caption>
+          <tbody>
+            {headers.map(([name, value]) => (
+              <tr key={name} className={name === signatureHeader ? 'is-signature' : undefined}>
+                <th scope="row">{name}</th>
+                <td>{headerValues(value).join(', ')}</td>
               </tr>
-            </thead>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {query.length > 0 && (
+        <div className="box">
+          <div className="box-head">
+            <span>{plural(query.length, 'query parameter', 'query parameters')}</span>
+          </div>
+          <table className="kv">
+            <caption className="visually-hidden">Query parameters</caption>
             <tbody>
-              {Object.entries(request.headers).map(([name, value]) => (
+              {query.map(([name, value]) => (
                 <tr key={name}>
-                  <th>{name}</th>
-                  <td>{Array.isArray(value) ? value.join(', ') : value}</td>
+                  <th scope="row">{name}</th>
+                  <td>{headerValues(value).join(', ')}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-        </section>
+        </div>
       )}
+    </div>
+  );
+}
 
-      {tab === 'signature' && (
-        <section className="tab-panel tool-panel">
-          <div className="tool-copy">
-            <h3>Check the stored bytes</h3>
-            <p>The secret stays in memory and is never saved.</p>
-          </div>
-          <label>
-            Scheme
-            <select
-              value={scheme}
-              onChange={(event) => {
-                setScheme(event.target.value as SignatureScheme);
-              }}
-            >
-              <option value="stripe">Stripe</option>
-              <option value="github">GitHub</option>
-              <option value="generic">Generic HMAC</option>
-            </select>
-          </label>
-          {scheme === 'generic' && (
-            <div className="generic-options">
-              <label>
-                Signature header
-                <input
-                  value={headerName}
-                  onChange={(event) => {
-                    setHeaderName(event.target.value);
-                  }}
-                  required
-                />
-              </label>
-              <label>
-                Algorithm
-                <select
-                  value={algorithm}
-                  onChange={(event) => {
-                    setAlgorithm(event.target.value as HmacAlgorithm);
-                  }}
-                >
-                  <option value="sha1">SHA-1</option>
-                  <option value="sha256">SHA-256</option>
-                  <option value="sha512">SHA-512</option>
-                </select>
-              </label>
-              <label>
-                Digest encoding
-                <select
-                  value={encoding}
-                  onChange={(event) => {
-                    setEncoding(event.target.value as DigestEncoding);
-                  }}
-                >
-                  <option value="hex">Hex</option>
-                  <option value="base64">Base64</option>
-                </select>
-              </label>
-              <label>
-                Header prefix (optional)
-                <input
-                  value={prefix}
-                  onChange={(event) => {
-                    setPrefix(event.target.value);
-                  }}
-                  placeholder="sha256="
-                />
-              </label>
-              <label>
-                Signed payload template
-                <input
-                  value={payloadTemplate}
-                  onChange={(event) => {
-                    setPayloadTemplate(event.target.value);
-                  }}
-                  aria-describedby="payload-template-help"
-                  required
-                />
-              </label>
-              <label>
-                Timestamp header (optional)
-                <input
-                  value={timestampHeaderName}
-                  onChange={(event) => {
-                    setTimestampHeaderName(event.target.value);
-                  }}
-                  placeholder="x-webhook-timestamp"
-                />
-              </label>
-              <label>
-                Timestamp tolerance in seconds (optional)
-                <input
-                  type="number"
-                  min="0"
-                  max="86400"
-                  value={toleranceSeconds}
-                  onChange={(event) => {
-                    setToleranceSeconds(event.target.value);
-                  }}
-                />
-              </label>
-              <p id="payload-template-help">
-                Use {'{body}'} and, if needed, {'{timestamp}'}.
-              </p>
-            </div>
-          )}
-          <label>
-            Signing secret
-            <input
-              type="password"
-              value={secret}
-              onChange={(event) => {
-                setSecret(event.target.value);
-              }}
-            />
-          </label>
-          <button
-            className="primary-button"
-            disabled={!secret || verify.isPending}
-            onClick={() => {
-              verify.mutate();
-            }}
-          >
-            Verify signature
-          </button>
-          {verify.data !== undefined && (
-            <div
-              className={`result-banner ${verify.data.valid ? 'is-success' : 'is-failure'}`}
-              role="status"
-            >
-              <strong>{verify.data.valid ? 'Signature valid' : 'Signature invalid'}</strong>
-              {!verify.data.valid && <span>{verify.data.message}</span>}
-            </div>
-          )}
-          {verify.error !== null && (
-            <p className="form-error" role="alert">
-              {verify.error.message}
-            </p>
-          )}
-        </section>
-      )}
-
-      {tab === 'replays' && (
-        <section className="tab-panel tool-panel">
-          <div className="tool-copy">
-            <h3>Send it again</h3>
-            <p>Direct replay accepts public targets. Use the CLI agent for localhost.</p>
-          </div>
-          <label>
-            Direct target URL
-            <input
-              value={targetUrl}
-              onChange={(event) => {
-                setTargetUrl(event.target.value);
-              }}
-            />
-          </label>
-          <div className="button-row">
-            <button
-              className="primary-button"
-              disabled={replay.isPending}
-              onClick={() => {
-                replay.mutate('DIRECT');
-              }}
-            >
-              Replay to URL
-            </button>
-            <button
-              className="secondary-button"
-              disabled={replay.isPending}
-              onClick={() => {
-                replay.mutate('AGENT');
-              }}
-            >
-              Replay through agent
-            </button>
-          </div>
-          {replay.data !== undefined && (
-            <div
-              className={`result-banner ${replay.data.status === 'SUCCEEDED' ? 'is-success' : replay.data.status === 'PENDING' ? 'is-pending' : 'is-failure'}`}
-              role="status"
-            >
-              <strong>{replay.data.status}</strong>
-              <span>
-                {replay.data.responseCode ?? replay.data.errorMessage ?? 'Waiting for agent'}
-              </span>
-            </div>
-          )}
-          {replay.error !== null && (
-            <p className="form-error" role="alert">
-              {replay.error.message}
-            </p>
-          )}
-          <div className="replay-history">
-            <h3>History</h3>
-            {request.replays.length === 0 ? (
-              <p>No replay attempts yet.</p>
-            ) : (
-              request.replays.map((attempt) => (
-                <div className="replay-row" key={attempt.id}>
-                  <strong>{attempt.mode}</strong>
-                  <span>{attempt.target}</span>
-                  <em>
-                    {attempt.status}
-                    {attempt.responseCode !== null ? ` · ${attempt.responseCode}` : ''}
-                  </em>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-      )}
-    </article>
+function ReplaysView({ attempts }: { readonly attempts: readonly ReplayAttemptDto[] }) {
+  if (attempts.length === 0) {
+    return (
+      <div className="box">
+        <p className="empty-note">
+          Not replayed yet. Use Replay in the Delivery panel; every attempt is listed here with its
+          response.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="box">
+      <table className="kv">
+        <caption className="visually-hidden">Replay attempts, newest first</caption>
+        <tbody>
+          {attempts.map((attempt, index) => (
+            <tr key={attempt.id}>
+              <th scope="row">
+                #{attempts.length - index} · {formatTimeMs(attempt.createdAt)}
+              </th>
+              <td className="attempt">
+                <span className={`outcome is-${attemptTone(attempt)}`}>
+                  {attemptTitle(attempt)}
+                </span>{' '}
+                <span className="route">{attemptRoute(attempt)}</span>
+                <span className="url">{attempt.target}</span>
+                {attempt.errorMessage !== null && <span>{attempt.errorMessage}</span>}
+                {attempt.responseBody !== null && attempt.responseBody !== '' && (
+                  <details>
+                    <summary>Response body</summary>
+                    <pre className="code">{attempt.responseBody}</pre>
+                  </details>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

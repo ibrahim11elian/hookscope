@@ -7,3 +7,5 @@ apps/api/generated/
 apps/api/prisma/migrations/
 .kiro/
 portfolio-project-ideas.md
+apps/web/.impeccable/
+.impeccable/
