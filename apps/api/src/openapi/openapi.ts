@@ -11,6 +11,7 @@ extendZodWithOpenApi(z);
 // A dynamic import guarantees that evaluation order under native ESM.
 const {
   agentSessionSchema,
+  agentStatusResponseSchema,
   captureAcknowledgementSchema,
   capturedRequestDetailSchema,
   createAgentSessionRequestSchema,
@@ -83,6 +84,14 @@ export function createOpenApiDocument(): unknown {
     security: [{ bearerAuth: [] }],
     request: { params: z.object({ id: z.string() }), query: listRequestsQuerySchema },
     responses: responses('200', 'Newest-first request page', listRequestsResponseSchema),
+  });
+  registry.registerPath({
+    method: 'get',
+    path: '/api/v1/inboxes/{id}/agent',
+    summary: 'Read the agent currently connected to an inbox',
+    security: [{ bearerAuth: [] }],
+    request: { params: z.object({ id: z.string() }) },
+    responses: responses('200', 'The connected agent, or null', agentStatusResponseSchema),
   });
   registry.registerPath({
     method: 'get',

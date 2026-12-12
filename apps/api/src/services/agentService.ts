@@ -28,6 +28,8 @@ export interface AgentService {
   create(input: CreateAgentSessionRequest): Promise<AgentSessionDto>;
   authenticate(sessionId: string, token: string | null): Promise<AuthenticatedAgentSession>;
   heartbeat(sessionId: string): Promise<void>;
+  /** The most recently seen live session for an inbox, or null when no agent is connected. */
+  active(inboxId: string): Promise<AgentSessionDto | null>;
   queueReplay(capturedRequest: CapturedRequest): Promise<ReplayAttemptDto>;
   pendingReplayEvents(inboxId: string, sessionId: string): Promise<readonly ReplayRequestedEvent[]>;
   report(input: ReportDeliveryRequest, inboxId: string): Promise<ReportDeliveryResponse>;
@@ -54,6 +56,11 @@ export function createAgentService(deps: AgentServiceDependencies): AgentService
   const { prisma, config } = deps;
   const staleBefore = (): Date =>
     new Date(Date.now() - Math.max(config.SSE_HEARTBEAT_MS * 3, 45_000));
+  const liveSession = (inboxId: string) =>
+    prisma.agentSession.findFirst({
+      where: { inboxId, disconnectedAt: null, lastSeenAt: { gte: staleBefore() } },
+      orderBy: { lastSeenAt: 'desc' },
+    });
 
   return {
     async create(input) {
@@ -103,15 +110,13 @@ export function createAgentService(deps: AgentServiceDependencies): AgentService
       if (updated.count === 0) throw AppError.agentNotConnected();
     },
 
+    async active(inboxId) {
+      const session = await liveSession(inboxId);
+      return session === null ? null : toAgentDto(session);
+    },
+
     async queueReplay(capturedRequest) {
-      const session = await prisma.agentSession.findFirst({
-        where: {
-          inboxId: capturedRequest.inboxId,
-          disconnectedAt: null,
-          lastSeenAt: { gte: staleBefore() },
-        },
-        orderBy: { lastSeenAt: 'desc' },
-      });
+      const session = await liveSession(capturedRequest.inboxId);
       if (session === null) throw AppError.agentNotConnected();
 
       return prisma.$transaction(async (tx) => {

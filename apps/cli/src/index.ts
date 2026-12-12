@@ -7,7 +7,9 @@ import { forward, type ForwardOptions } from './commands/forward.js';
 function usage(message?: string): never {
   if (message !== undefined) process.stderr.write(`${message}\n\n`);
   process.stderr.write(
-    'Usage: hookscope forward --inbox ID --token TOKEN --to URL [--api URL] [--backfill N] [--methods POST,PUT]\n',
+    'Usage: hookscope forward --inbox ID --to URL [--token TOKEN] [--api URL] [--backfill N] [--methods POST,PUT]\n' +
+      'The token can come from the HOOKSCOPE_TOKEN environment variable instead of --token, which\n' +
+      'keeps it out of your shell history.\n',
   );
   process.exit(2);
 }
@@ -34,10 +36,16 @@ function httpUrl(value: string, option: '--api' | '--to'): URL {
 function optionsFrom(argv: readonly string[]): ForwardOptions {
   if (argv[0] !== 'forward') usage('The only command is forward.');
   const inboxId = readOption(argv, '--inbox');
-  const token = readOption(argv, '--token');
+  // HOOKSCOPE_TOKEN keeps the token out of shell history; an explicit --token still wins.
+  const envToken = process.env.HOOKSCOPE_TOKEN?.trim();
+  const token = readOption(argv, '--token') ?? (envToken === '' ? undefined : envToken);
   const target = readOption(argv, '--to');
   if (inboxId === undefined || token === undefined || target === undefined)
-    usage('Missing a required option.');
+    usage(
+      token === undefined
+        ? 'Missing the inbox token: set HOOKSCOPE_TOKEN or pass --token.'
+        : 'Missing a required option.',
+    );
 
   const backfill = Number(readOption(argv, '--backfill') ?? '0');
   if (!Number.isInteger(backfill) || backfill < 0 || backfill > LIMITS.agentBackfillMax) {
