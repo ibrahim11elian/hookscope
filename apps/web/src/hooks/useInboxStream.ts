@@ -1,19 +1,39 @@
 import {
   STREAM_EVENTS,
   requestCapturedEventSchema,
-  type InboxDto,
+  type CapturedRequestSummaryDto,
   type ListRequestsResponse,
 } from '@hookscope/shared';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { api } from '../api/client';
+import { queryKeys, type InboxSession } from '../lib/session';
 
-export type StreamStatus = 'connecting' | 'live' | 'reconnecting' | 'error';
+/**
+ * `connecting`/`reconnecting` while the stream is being (re)established, `live` after the server's
+ * ready event, `retrying` after repeated failures (still retrying, more slowly), and `stopped` when
+ * the token was refused or the inbox is gone, which retrying cannot fix.
+ */
+export type StreamStatus = 'connecting' | 'live' | 'reconnecting' | 'retrying' | 'stopped';
+export type AccessProblem = 'unauthorized' | 'not-found';
 
-export function useInboxStream(inboxId: string, token: string): StreamStatus {
+class StreamRefused extends Error {
+  constructor(readonly problem: AccessProblem) {
+    super(problem);
+  }
+}
+
+export function useInboxStream(
+  session: InboxSession,
+  onAccessProblem: (problem: AccessProblem) => void,
+): StreamStatus {
   const client = useQueryClient();
   const [status, setStatus] = useState<StreamStatus>('connecting');
+  const reportProblem = useRef(onAccessProblem);
+  useEffect(() => {
+    reportProblem.current = onAccessProblem;
+  }, [onAccessProblem]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -21,19 +41,91 @@ export function useInboxStream(inboxId: string, token: string): StreamStatus {
     let lastEventId: string | null = null;
     let attempts = 0;
 
+    // The server is the authority on order, totals and retention (quota eviction), so every change
+    // ends in a refetch of the summary and every request list. Bursts are coalesced: a refetch runs
+    // once events go quiet for 200 ms, and at least once a second while they keep arriving.
+    // Invalidation cancels an in-flight fetch and starts a new one, so a fetch that began before
+    // the latest event can never be the last word.
+    let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+    let burstStartedAt: number | null = null;
+
+    const resync = (): void => {
+      if (resyncTimer !== null) clearTimeout(resyncTimer);
+      resyncTimer = null;
+      burstStartedAt = null;
+      void client.invalidateQueries({ queryKey: queryKeys.summary(session) });
+      void client.invalidateQueries({ queryKey: queryKeys.lists(session) });
+    };
+
+    const scheduleResync = (): void => {
+      const now = Date.now();
+      burstStartedAt ??= now;
+      if (resyncTimer !== null) clearTimeout(resyncTimer);
+      const wait = Math.max(0, Math.min(200, burstStartedAt + 1_000 - now));
+      resyncTimer = setTimeout(resync, wait);
+    };
+
+    // Immediate feedback until the refetch lands: place the capture in the unfiltered first page by
+    // sequence, so resumed backlog events never jump above newer requests. Captures older than the
+    // whole first page belong to a later page and are left to the refetch.
+    const insertCaptured = (summary: CapturedRequestSummaryDto): void => {
+      client.setQueryData<InfiniteData<ListRequestsResponse>>(
+        queryKeys.list(session, ''),
+        (cached) => {
+          const first = cached?.pages[0];
+          if (cached === undefined || first === undefined) return cached;
+          const known = cached.pages.some((page) =>
+            page.items.some((item) => item.id === summary.id),
+          );
+          if (known) return cached;
+          const oldest = first.items.at(-1);
+          if (first.hasMore && oldest !== undefined && compareSeq(summary.seq, oldest.seq) < 0) {
+            return cached;
+          }
+          const items = [summary, ...first.items].sort((a, b) => compareSeq(b.seq, a.seq));
+          return { ...cached, pages: [{ ...first, items }, ...cached.pages.slice(1)] };
+        },
+      );
+      scheduleResync();
+    };
+
+    const handleFrame = (frame: ParsedFrame): void => {
+      if (frame.name === STREAM_EVENTS.ready) {
+        setStatus('live');
+        resync();
+        return;
+      }
+      if (frame.name !== STREAM_EVENTS.requestCaptured) return;
+      let data: unknown;
+      try {
+        data = JSON.parse(frame.data);
+      } catch {
+        return;
+      }
+      const parsed = requestCapturedEventSchema.safeParse(data);
+      if (!parsed.success) return;
+      const { requestId, ...summary } = parsed.data;
+      lastEventId = frame.id ?? summary.seq;
+      insertCaptured({ id: requestId, ...summary });
+    };
+
     const connect = async (): Promise<void> => {
       try {
-        setStatus(attempts === 0 ? 'connecting' : 'reconnecting');
-        const response = await fetch(`${api.root}/api/v1/inboxes/${inboxId}/stream`, {
-          headers: {
-            authorization: `Bearer ${token}`,
-            accept: 'text/event-stream',
-            ...(lastEventId !== null ? { 'last-event-id': lastEventId } : {}),
+        setStatus(attempts === 0 ? 'connecting' : attempts > 5 ? 'retrying' : 'reconnecting');
+        const response = await fetch(
+          `${api.root}/api/v1/inboxes/${encodeURIComponent(session.inboxId)}/stream`,
+          {
+            headers: {
+              authorization: `Bearer ${session.token}`,
+              accept: 'text/event-stream',
+              ...(lastEventId !== null ? { 'last-event-id': lastEventId } : {}),
+            },
+            signal: controller.signal,
           },
-          signal: controller.signal,
-        });
+        );
+        if (response.status === 401) throw new StreamRefused('unauthorized');
+        if (response.status === 404) throw new StreamRefused('not-found');
         if (!response.ok || response.body === null) throw new Error('Stream unavailable.');
-        attempts = 0;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -43,69 +135,24 @@ export function useInboxStream(inboxId: string, token: string): StreamStatus {
           buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
           let boundary = buffer.indexOf('\n\n');
           while (boundary !== -1) {
-            const frame = buffer.slice(0, boundary);
+            const frame = parseFrame(buffer.slice(0, boundary));
             buffer = buffer.slice(boundary + 2);
-            const event = parseFrame(frame);
-            if (event?.name === STREAM_EVENTS.ready) setStatus('live');
-            if (event?.name === STREAM_EVENTS.requestCaptured) {
-              const summary = requestCapturedEventSchema.parse(JSON.parse(event.data));
-              lastEventId = event.id ?? summary.seq;
-              const listItem = {
-                id: summary.requestId,
-                inboxId: summary.inboxId,
-                seq: summary.seq,
-                method: summary.method,
-                path: summary.path,
-                bodySize: summary.bodySize,
-                contentType: summary.contentType,
-                sourceIp: summary.sourceIp,
-                receivedAt: summary.receivedAt,
-                durationMs: summary.durationMs,
-                replayCount: summary.replayCount,
-              };
-              client.setQueryData<InfiniteData<ListRequestsResponse>>(
-                ['requests', inboxId, ''],
-                (cached) => {
-                  if (
-                    cached === undefined ||
-                    cached.pages.some((page) =>
-                      page.items.some((request) => request.id === summary.requestId),
-                    )
-                  ) {
-                    return cached;
-                  }
-                  const first = cached.pages[0];
-                  if (first === undefined) return cached;
-                  return {
-                    ...cached,
-                    pages: [
-                      { ...first, items: [listItem, ...first.items] },
-                      ...cached.pages.slice(1),
-                    ],
-                  };
-                },
-              );
-              client.setQueryData<InboxDto>(['inbox', inboxId], (cached) =>
-                cached === undefined
-                  ? cached
-                  : {
-                      ...cached,
-                      requestCount: cached.requestCount + 1,
-                      lastSeenAt: summary.receivedAt,
-                    },
-              );
-              void client.invalidateQueries({
-                predicate: ({ queryKey }) =>
-                  queryKey[0] === 'requests' && queryKey[1] === inboxId && queryKey[2] !== '',
-              });
+            if (frame !== null) {
+              if (frame.name === STREAM_EVENTS.ready) attempts = 0;
+              handleFrame(frame);
             }
             boundary = buffer.indexOf('\n\n');
           }
         }
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted) return;
+        if (error instanceof StreamRefused) {
+          setStatus('stopped');
+          reportProblem.current(error.problem);
+          return;
+        }
         attempts += 1;
-        setStatus(attempts > 5 ? 'error' : 'reconnecting');
+        setStatus(attempts > 5 ? 'retrying' : 'reconnecting');
         reconnect = setTimeout(() => void connect(), Math.min(15_000, 750 * 2 ** attempts));
       }
     };
@@ -114,13 +161,26 @@ export function useInboxStream(inboxId: string, token: string): StreamStatus {
     return () => {
       controller.abort();
       if (reconnect !== null) clearTimeout(reconnect);
+      if (resyncTimer !== null) clearTimeout(resyncTimer);
     };
-  }, [client, inboxId, token]);
+  }, [client, session]);
 
   return status;
 }
 
-function parseFrame(frame: string): { name: string; data: string; id?: string } | null {
+/** `seq` is a decimal bigint string; compare without losing precision. */
+function compareSeq(a: string, b: string): number {
+  if (a.length !== b.length) return a.length - b.length;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+interface ParsedFrame {
+  readonly name: string;
+  readonly data: string;
+  readonly id?: string;
+}
+
+function parseFrame(frame: string): ParsedFrame | null {
   let name = 'message';
   let id: string | undefined;
   const data: string[] = [];

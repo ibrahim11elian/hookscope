@@ -26,6 +26,11 @@ export const agentSessionSchema = z.object({
   lastSeenAt: isoDateTimeSchema,
 });
 
+/** The agent currently connected to an inbox, if any: what the dashboard shows beside Replay. */
+export const agentStatusResponseSchema = z.object({
+  agent: agentSessionSchema.nullable(),
+});
+
 export const agentStreamQuerySchema = z.object({
   sessionId: idSchema,
   /** Deliver up to N already-captured requests before tailing (Requirement 7.7). */
@@ -64,6 +69,7 @@ export const reportDeliveryResponseSchema = z.object({
 
 export type CreateAgentSessionRequest = z.infer<typeof createAgentSessionRequestSchema>;
 export type AgentSessionDto = z.infer<typeof agentSessionSchema>;
+export type AgentStatusResponse = z.infer<typeof agentStatusResponseSchema>;
 export type AgentStreamQuery = z.infer<typeof agentStreamQuerySchema>;
 export type ReportDeliveryRequest = z.infer<typeof reportDeliveryRequestSchema>;
 export type ReportDeliveryResponse = z.infer<typeof reportDeliveryResponseSchema>;

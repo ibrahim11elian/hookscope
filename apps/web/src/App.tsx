@@ -1,11 +1,19 @@
+import { usePathname } from './lib/navigation';
 import { InboxPage } from './pages/InboxPage';
 import { LandingPage } from './pages/LandingPage';
-import { tokenFor } from './lib/tokenStore';
 
 export function App() {
-  const match = /^\/inbox\/([^/]+)\/?$/.exec(window.location.pathname);
-  if (match?.[1] !== undefined) {
-    return <InboxPage inboxId={match[1]} initialToken={tokenFor(match[1])} />;
+  const pathname = usePathname();
+  const match = /^\/inbox\/([^/]+)\/?$/.exec(pathname);
+  const encoded = match?.[1];
+  if (encoded !== undefined) {
+    let inboxId: string;
+    try {
+      inboxId = decodeURIComponent(encoded);
+    } catch {
+      inboxId = encoded;
+    }
+    return <InboxPage key={inboxId} inboxId={inboxId} />;
   }
   return <LandingPage />;
 }

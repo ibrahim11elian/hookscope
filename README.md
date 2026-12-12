@@ -35,7 +35,7 @@ Debugging a webhook integration is unusually painful:
 1. Create an inbox in the dashboard, copy the capture URL.
 2. Point a real Stripe/GitHub test webhook at it — the event appears live in the list.
 3. Paste the signing secret; the signature pane shows `valid` with the computed digest.
-4. Run `hookscope forward --to http://localhost:3000/webhooks` on your machine.
+4. Run `hookscope forward --to http://localhost:3000` on your machine.
 5. Hit **Replay** — the captured event lands on your local handler, breakpoints and all.
 
 ## Architecture at a glance
@@ -87,14 +87,21 @@ pnpm dev
 ## Forward to localhost
 
 ```bash
-pnpm --filter @hookscope/cli build
-node apps/cli/dist/index.js forward \
+pnpm --filter '@hookscope/cli...' build
+alias hookscope="node $PWD/apps/cli/dist/index.js"
+
+read -rs HOOKSCOPE_TOKEN && export HOOKSCOPE_TOKEN   # paste the inbox token, then Enter
+hookscope forward \
   --api http://localhost:8080 \
   --inbox INBOX_ID \
-  --token CAPABILITY_TOKEN \
-  --to http://localhost:3000/webhooks \
+  --to http://localhost:3000 \
   --backfill 5
 ```
+
+The token is read from `HOOKSCOPE_TOKEN`, so it never lands in your shell history; `--token` still
+works and takes precedence. Each request is delivered to the `--to` address with its captured path
+appended, so a capture at `/i/KEY/stripe/events` arrives at `http://localhost:3000/stripe/events`.
+The dashboard shows the connected agent (its hostname and target) next to Replay.
 
 The agent reconnects with jittered backoff, resumes from its last acknowledged sequence, reports each
 delivery outcome, and drains in-flight work on SIGINT/SIGTERM.

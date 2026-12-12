@@ -3,13 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#16324f" />
+    <meta name="theme-color" content="#151513" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <meta
       name="description"
-      content="Capture, inspect, verify, and replay webhooks with Hookscope."
+      content="Capture the exact request a webhook provider sends, see why its signature fails, and replay it to localhost through an agent that only dials out."
     />
-    <title>Hookscope — webhook signal desk</title>
+    <title>Hookscope · follow one webhook all the way to localhost</title>
+    <script>
+      // Apply the saved or system theme before first paint, so there is no flash.
+      (function () {
+        var theme = null;
+        try {
+          theme = localStorage.getItem('hookscope:theme');
+        } catch (e) {}
+        if (theme !== 'light' && theme !== 'dark') {
+          theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        }
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

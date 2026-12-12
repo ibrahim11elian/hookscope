@@ -2,6 +2,7 @@ import {
   AppError,
   STREAM_EVENTS,
   agentSessionSchema,
+  agentStatusResponseSchema,
   agentStreamQuerySchema,
   createAgentSessionRequestSchema,
   reportDeliveryRequestSchema,
@@ -15,7 +16,7 @@ import { requestCapturedEvent, type InboxEvent } from '../../events/types.js';
 import type { AgentService } from '../../services/agentService.js';
 import type { InboxService } from '../../services/inboxService.js';
 import type { RequestQueryService } from '../../services/requestQueryService.js';
-import { extractBearerToken } from '../middleware/auth.js';
+import { extractBearerToken, requireInbox } from '../middleware/auth.js';
 import { sendJson } from '../respond.js';
 import { SseStream, type SseRegistry } from '../sse.js';
 import { resolveLastEventId } from './stream.js';
@@ -49,6 +50,18 @@ export function createAgentRouter(deps: AgentRouterDependencies): Router {
     const session = await deps.agentService.create(input);
     sendJson(res, 201, agentSessionSchema, session);
   });
+
+  // Polled by the dashboard so Replay can name where it will deliver, and so the agent sheet can
+  // tell the user when their agent has connected.
+  router.get(
+    '/inboxes/:id/agent',
+    requireInbox(deps.inboxService),
+    async (req: Request, res: Response) => {
+      const agent = await deps.agentService.active(req.inbox.id);
+      res.setHeader('cache-control', 'no-store');
+      sendJson(res, 200, agentStatusResponseSchema, { agent });
+    },
+  );
 
   router.get('/agent/stream', async (req: Request, res: Response) => {
     const query = agentStreamQuerySchema.parse(req.query);

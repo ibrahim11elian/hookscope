@@ -1,3 +1,5 @@
+import { hostname } from 'node:os';
+
 import {
   STREAM_EVENTS,
   computeBackoffMs,
@@ -49,7 +51,8 @@ async function register(options: ForwardOptions): Promise<string> {
       inboxId: options.inboxId,
       target: options.target,
       ...(options.methods.length > 0 ? { methods: options.methods } : {}),
-      label: process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? 'local agent',
+      // Shown in the dashboard next to Replay. Shells rarely export HOSTNAME, so ask the OS.
+      label: hostname().slice(0, 80) || 'local agent',
     }),
   });
   const payload = await checkedJson(response, (value) => value as { sessionId: string });
